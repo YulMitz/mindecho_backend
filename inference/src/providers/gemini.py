@@ -8,6 +8,11 @@ _model = os.environ.get("GEMINI_MODEL_NAME", "gemini-2.0-flash")
 _client = genai.Client(api_key=_api_key)
 
 
+def get_model_name() -> str:
+    """Configured Gemini model name. Used by router for structured errors."""
+    return _model
+
+
 async def generate(
     system_prompt: str,
     conversation_history: list[dict],

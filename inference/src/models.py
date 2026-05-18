@@ -20,3 +20,7 @@ class GenerateResponse(BaseModel):
     text: str
     model: str | None = None
     usage: dict[str, Any] | None = None
+    # Optional non-blocking observability signal: when knowledge selection
+    # fails the chat reply still succeeds, but we surface the normalized
+    # ProviderError so Node can emit a sanitized Discord warning alert.
+    selector_warning: dict[str, Any] | None = None

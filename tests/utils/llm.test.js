@@ -192,7 +192,7 @@ describe('generateResponse', () => {
         ]);
     });
 
-    test('throws on inference service error', async () => {
+    test('throws InferenceProviderError (typed) on inference service error', async () => {
         global.fetch = vi.fn(() =>
             Promise.resolve({
                 ok: false,
@@ -206,7 +206,13 @@ describe('generateResponse', () => {
         prismaStubs.message.findMany.mockResolvedValue([]);
         prismaStubs.message.create.mockResolvedValue({ id: 'm1' });
 
-        await expect(generateResponse('sid-1', 'CBT', 'hi', 'GEMINI')).rejects.toThrow('Provider error');
+        // After OpenSpec change `catch-errors-from-llm-providers`, inference
+        // failures are mapped to a typed 502 InferenceProviderError carrying
+        // a stable client-safe message instead of leaking provider strings.
+        await expect(generateResponse('sid-1', 'CBT', 'hi', 'GEMINI')).rejects.toMatchObject({
+            code: 'LLM_PROVIDER_ERROR',
+            status: 502,
+        });
     });
 });
 
