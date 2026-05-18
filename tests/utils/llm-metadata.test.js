@@ -63,4 +63,61 @@ describe('buildResponseMetadata', () => {
         expect(() => buildResponseMetadata({ usage: 'nope' }, 'X')).not.toThrow();
         expect(() => buildResponseMetadata({ usage: { input_tokens: 'NaN' } }, 'X')).not.toThrow();
     });
+
+    // ── OpenSpec add-anthropic-prompt-caching: cache token persistence ──
+    test('persists cache.write and cache.read when Anthropic returns both', () => {
+        const meta = buildResponseMetadata(
+            {
+                text: 'ok',
+                usage: {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    cache_creation_input_tokens: 200,
+                    cache_read_input_tokens: 300,
+                },
+            },
+            'ANTHROPIC',
+        );
+        expect(meta.cache).toEqual({ write: 200, read: 300 });
+        // Token totals remain unchanged.
+        expect(meta.tokens).toEqual({ input: 10, output: 5, total: 15 });
+    });
+
+    test('persists only the populated cache field when the other is absent', () => {
+        const writeOnly = buildResponseMetadata(
+            { text: 'ok', usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 42 } },
+            'ANTHROPIC',
+        );
+        expect(writeOnly.cache).toEqual({ write: 42, read: null });
+
+        const readOnly = buildResponseMetadata(
+            { text: 'ok', usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 17 } },
+            'ANTHROPIC',
+        );
+        expect(readOnly.cache).toEqual({ write: null, read: 17 });
+    });
+
+    test('omits cache property when usage has no cache fields', () => {
+        const meta = buildResponseMetadata(
+            { text: 'ok', usage: { input_tokens: 1, output_tokens: 2 } },
+            'ANTHROPIC',
+        );
+        expect(meta.cache).toBeUndefined();
+    });
+
+    test('ignores non-numeric / NaN cache fields without throwing', () => {
+        const meta = buildResponseMetadata(
+            {
+                text: 'ok',
+                usage: {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    cache_creation_input_tokens: 'lots',
+                    cache_read_input_tokens: NaN,
+                },
+            },
+            'ANTHROPIC',
+        );
+        expect(meta.cache).toBeUndefined();
+    });
 });

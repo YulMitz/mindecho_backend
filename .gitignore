@@ -34,6 +34,8 @@ scripts/seed-test-accounts.js
 **/*.pyc
 everything-claude-code/
 .reports/
+.github/prompts/
+.github/skills/
 
 # Local research / report artifacts (not part of the shipped backend)
 .report/
