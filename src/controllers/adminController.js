@@ -1,4 +1,9 @@
 import { PrismaClient } from '../../prisma-client/index.js';
+import {
+    listDailyQuestions as listDailyQuestionsService,
+    listScaleSessions as listScaleSessionsService,
+    listScales as listScalesService,
+} from '../services/adminMetricsService.js';
 
 const prisma = new PrismaClient();
 
@@ -9,6 +14,21 @@ const STATS_WINDOW_DAYS = 30;
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 200;
 const MAX_MESSAGES_PER_SESSION = 500;
+const ISO_8601_RE =
+    /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
+function parseIsoDate(value, { endOfDay = false } = {}) {
+    if (value == null || value === '') return null;
+    if (!ISO_8601_RE.test(value)) return undefined;
+
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
+    const date = dateOnly
+        ? new Date(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}Z`)
+        : new Date(value);
+    if (Number.isNaN(date.getTime())) return undefined;
+    if (dateOnly && date.toISOString().slice(0, 10) !== value) return undefined;
+    return date;
+}
 
 // Returns Monday-00:00 Taipei (as a UTC Date) for the week containing `now`,
 // plus the exclusive end (next Monday 00:00 Taipei).
@@ -333,4 +353,89 @@ export const getUserChats = async (req, res, next) => {
     }
 };
 
-export default { listUsers, llmStats, getUserChats };
+// ─── GET /api/admin/users/:userId/daily-questions ─────────────────────────────
+export const getUserDailyQuestions = async (req, res, next) => {
+    try {
+        const from = parseIsoDate(req.query.from);
+        const to = parseIsoDate(req.query.to, { endOfDay: true });
+        if (from === undefined || to === undefined || (from && to && from > to)) {
+            return res.status(400).json({ message: 'Invalid ISO-8601 date range' });
+        }
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const pageSize = Math.min(
+            MAX_PAGE_SIZE,
+            Math.max(1, parseInt(req.query.pageSize, 10) || DEFAULT_PAGE_SIZE)
+        );
+        const result = await listDailyQuestionsService({
+            userId: req.params.userId,
+            from,
+            to,
+            page,
+            pageSize,
+        });
+
+        if (!result) return res.status(404).json({ message: 'User not found' });
+
+        return res.json({
+            user: result.user,
+            records: result.records.map((record) => ({
+                ...record,
+                entryDate: record.entryDate.toISOString(),
+            })),
+            pagination: { page, pageSize, total: result.total },
+        });
+    } catch (err) {
+        next(err);
+    }
+};
+
+// ─── GET /api/admin/users/:userId/scale-sessions ──────────────────────────────
+export const getUserScaleSessions = async (req, res, next) => {
+    try {
+        const from = parseIsoDate(req.query.from);
+        const to = parseIsoDate(req.query.to, { endOfDay: true });
+        if (from === undefined || to === undefined || (from && to && from > to)) {
+            return res.status(400).json({ message: 'Invalid ISO-8601 date range' });
+        }
+        const result = await listScaleSessionsService({
+            userId: req.params.userId,
+            scaleCode: req.query.scaleCode,
+            from,
+            to,
+            includeAnswers: req.query.includeAnswers === 'true',
+        });
+
+        if (!result) return res.status(404).json({ message: 'User not found' });
+        if (result.unknownScale) {
+            return res.status(400).json({ message: 'Unknown scaleCode' });
+        }
+
+        return res.json({
+            user: result.user,
+            records: result.records.map((record) => ({
+                ...record,
+                createdAt: record.createdAt.toISOString(),
+            })),
+        });
+    } catch (err) {
+        next(err);
+    }
+};
+
+// ─── GET /api/admin/scales ────────────────────────────────────────────────────
+export const listScales = async (req, res, next) => {
+    try {
+        return res.json({ scales: await listScalesService() });
+    } catch (err) {
+        next(err);
+    }
+};
+
+export default {
+    listUsers,
+    llmStats,
+    getUserChats,
+    getUserDailyQuestions,
+    getUserScaleSessions,
+    listScales,
+};
