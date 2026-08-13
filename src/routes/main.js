@@ -17,9 +17,13 @@ const router = express.Router();
 Responsible for setting up routes for api services on the main page
 */
 
+// WAITING TO BE DEPRECATED — MentalHealthMetric overlaps with DailyQuestion, which is
+// the active path (proper FK, unique per day, read by GET /trends). See metricController.js.
 router.post('/updateMetrics', authenticate, updateMentalHealthMetric);
 
+// WAITING TO BE DEPRECATED — see above.
 router.post('/getMetrics', authenticate, getMentalHealthMetric);
+// WAITING TO BE DEPRECATED — see above.
 router.get('/getMetrics', authenticate, getMentalHealthMetric);
 router.post('/dailyQuestions', authenticate, submitDailyQuestions);
 router.get('/dailyQuestions', authenticate, getDailyQuestions);

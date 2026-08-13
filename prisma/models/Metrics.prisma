@@ -1,4 +1,9 @@
 
+// WAITING TO BE DEPRECATED
+// Overlaps with DailyQuestion, which is the active daily self-report model:
+// DailyQuestion has a real User relation, enforces one row per user per day, and is what
+// GET /trends aggregates. This model keeps userId as a bare string with no relation and
+// permits unlimited rows per day. Do not build new features on it.
 model MentalHealthMetric {
   id        String   @id @default(cuid())
   userId    String

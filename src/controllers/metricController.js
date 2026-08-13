@@ -5,6 +5,12 @@ import dayjs from 'dayjs';
 Responsible for updating and retrieving mental health metrics for users
 */
 
+// WAITING TO BE DEPRECATED
+// MentalHealthMetric overlaps with DailyQuestion (submitDailyQuestions), which is the
+// active path: it stores a proper User FK, enforces @@unique([userId, entryDate]), is
+// declared as a User relation, and is what GET /trends reads. MentalHealthMetric stores
+// userId as a bare string with no relation and allows unlimited duplicate rows per day.
+// Do not build new features on this model — extend DailyQuestion / ScaleSession instead.
 export const updateMentalHealthMetric = async (req, res) => {
     try {
         const { userId, physical, mood, sleep, energy, appetite } = req.body;
@@ -56,6 +62,7 @@ export const updateMentalHealthMetric = async (req, res) => {
     }
 };
 
+// WAITING TO BE DEPRECATED — see the note on updateMentalHealthMetric above.
 export const getMentalHealthMetric = async (req, res) => {
     try {
         // Support two ways to get userId:
