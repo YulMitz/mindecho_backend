@@ -44,3 +44,14 @@ everything-claude-code/
 # distilled markdown summaries under docs/sums/ ARE tracked and consumed
 # at runtime by inference/src/knowledge.py.
 docs/raw/
+
+# AI agent tooling — agent-harness state, not part of the shipped backend.
+# Skills, agent definitions, and lockfiles are regenerated per machine.
+.agents/
+.hermes/
+.github/agents/
+.github/workflows/copilot-setup-steps.yml
+skills-lock.json
+
+# Generated smoke-test reports (regenerate via scripts/smoke_chat_load.py)
+scripts/smoke_reports/
