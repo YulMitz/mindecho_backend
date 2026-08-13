@@ -566,7 +566,7 @@ describe('admin metrics visibility', () => {
     test('UI keeps daily and questionnaire series separate and displays Asia/Taipei time', async () => {
         const source = await readFile(
             new URL(
-                '../test-frontend/src/views/AdminUserMetricsView.vue',
+                '../dev-frontend/src/views/AdminUserMetricsView.vue',
                 import.meta.url
             ),
             'utf8'
