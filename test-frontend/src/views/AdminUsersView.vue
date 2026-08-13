@@ -25,6 +25,7 @@
                         <th @click="sortBy('lastMessageAt')">Last Message {{ sortIndicator('lastMessageAt') }}</th>
                         <th @click="sortBy('dataAnalysisConsent')">Consent {{ sortIndicator('dataAnalysisConsent') }}</th>
                         <th @click="sortBy('isActive')">Active {{ sortIndicator('isActive') }}</th>
+                        <th>Actions</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -38,6 +39,16 @@
                         <td>{{ fmtDate(u.lastMessageAt) }}</td>
                         <td>{{ u.dataAnalysisConsent ? '✓' : '—' }}</td>
                         <td>{{ u.isActive ? '✓' : '—' }}</td>
+                        <td class="user-actions">
+                            <RouterLink
+                                :to="`/admin/users/${encodeURIComponent(u.userId)}/chats`"
+                                @click.stop
+                            >Chats</RouterLink>
+                            <RouterLink
+                                :to="`/admin/users/${encodeURIComponent(u.userId)}/metrics`"
+                                @click.stop
+                            >Metrics</RouterLink>
+                        </td>
                     </tr>
                 </tbody>
             </table>
@@ -114,3 +125,15 @@ function openChats(u) {
     router.push(`/admin/users/${encodeURIComponent(u.userId)}/chats`);
 }
 </script>
+
+<style scoped>
+.user-actions {
+    display: flex;
+    gap: 8px;
+}
+
+.user-actions a {
+    color: #4f46e5;
+    text-decoration: none;
+}
+</style>

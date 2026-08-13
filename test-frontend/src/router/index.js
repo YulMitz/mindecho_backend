@@ -30,6 +30,11 @@ const routes = [
         meta: { requiresAuth: true },
     },
     {
+        path: '/admin/users/:userId/metrics',
+        component: () => import('../views/AdminUserMetricsView.vue'),
+        meta: { requiresAuth: true },
+    },
+    {
         path: '/chat',
         component: () => import('../views/ChatLayout.vue'),
         meta: { requiresAuth: true },
