@@ -4,12 +4,13 @@ Repo: `/home/mindecho_backend`. Depends on `admin-metrics-view` being implemente
 this change reuses `src/services/adminMetricsService.js`. Rules: this repo's `AGENTS.md`
 wins — do NOT commit, push, or run the dev/prod compose files.
 
-## 0. Dependency approval — BLOCKING (~0.25h)
+## 0. Dependency approval — ALREADY GRANTED
 
-- [ ] 0.1 This change needs two new production dependencies: an Excel writer (`exceljs`) and
-      a ZIP writer (`archiver`). `AGENTS.md` requires asking the human owner before adding
-      dependencies. Comment on the card with the exact packages and versions and BLOCK until
-      Mulkooo confirms. Do not install first and ask later.
+- [x] 0.1 Mulkooo has pre-approved the two new production dependencies this change needs:
+      `exceljs` (Excel writer) and `archiver` (ZIP writer). Install them and proceed; do not
+      block to ask again. Report the exact installed versions in the handoff. Any dependency
+      beyond these two still requires asking first.
+
 
 ## 1. Export service (~2h)
 
@@ -66,7 +67,7 @@ wins — do NOT commit, push, or run the dev/prod compose files.
 
 ## 4. Frontend — download plumbing (~1h)
 
-- [ ] 4.1 Add blob-download helpers to `test-frontend/src/api/admin.js` that carry the auth
+- [ ] 4.1 Add blob-download helpers to `dev-frontend/src/api/admin.js` that carry the auth
       header, read the filename from `Content-Disposition`, and trigger a browser save.
 - [ ] 4.2 On a non-OK response, surface the error and do not save the response body as a file.
 
@@ -93,6 +94,6 @@ wins — do NOT commit, push, or run the dev/prod compose files.
 
 - Every scenario in the spec has a passing test.
 - New dependencies were approved by Mulkooo before installation.
-- `npm run build` succeeds in `test-frontend/`.
+- `npm run build` succeeds in `dev-frontend/`.
 - No export path queries `MentalHealthMetric`.
 - Changes are left uncommitted on a feature branch in the worktree for Mulkooo to review.

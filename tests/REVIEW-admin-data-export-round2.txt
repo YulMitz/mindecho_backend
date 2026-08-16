@@ -1,0 +1,103 @@
+APPROVE
+
+Round 2 re-verify of OpenSpec change `admin-data-export`, branch feat/admin-data-export,
+after the coder's fix in t_4aba376b. Targeted scope: the single blocking round-1 finding
+plus the regression/choke-point re-confirmations listed on the card.
+
+--------------------------------------------------------------------------------
+1. THE FIX (read from source, not from the summary)
+--------------------------------------------------------------------------------
+src/services/adminExportService.js:62-67
+    export async function buildMetricsWorkbook({ userIds, from, to, includeUserId })
+  The derived `includeUserId = userIds.length > 1` is gone; the flag is now an explicit
+  parameter supplied by the call site. Header construction (lines 101-121) and row
+  construction (lines 133-158) both key off that parameter on BOTH worksheets.
+
+src/controllers/adminController.js:474-478  (GET /users/:userId/metrics/export.xlsx)
+    buildMetricsWorkbook({ userIds: [userId], ...range, includeUserId: false })
+
+src/controllers/adminController.js:524-528  (POST /export/metrics.xlsx)
+    buildMetricsWorkbook({ userIds: uniqueUserIds, ...range, includeUserId: true })
+  Unconditional `true` — independent of batch size. This is exactly the minimal
+  call-site-controlled behavior round 1 asked for, and it satisfies spec line 66.
+
+--------------------------------------------------------------------------------
+2. EVIDENCE
+--------------------------------------------------------------------------------
+$ git branch --show-current
+feat/admin-data-export
+
+$ git status --short tests/adminExportVerify.test.js
+?? tests/adminExportVerify.test.js
+  Still untracked with mtime 1786639117 — i.e. unchanged since I authored it in round 1.
+  Content re-read in full: the round-1 assertion at line 107-109 ("User ID" header on
+  both sheets + B2 == 'target-user') is intact and was NOT weakened. The green below is
+  a real fix, not a doctored probe.
+
+$ npx vitest run tests/adminExportVerify.test.js
+  Test Files  1 passed (1)
+  Tests  4 passed (4)
+  (round 1 had 1 failed / 3 passed)
+
+$ npx vitest run tests/adminExport.test.js tests/adminMetrics.test.js
+  ✓ tests/adminMetrics.test.js (24 tests)
+  ✓ tests/adminExport.test.js  (22 tests)
+  Test Files  2 passed (2)
+  Tests  46 passed (46)
+
+Independent round-2 probe, authored by me this round, parsing the actual workbook
+buffers rather than trusting the coder's suite:
+  tests/adminExportVerifyRound2.test.js (new, tester-owned, untracked)
+  - BATCH with exactly one userId: for BOTH 'Daily Self-Reports' and 'Questionnaires',
+    the header row contains 'User ID' and the column is populated with 'target-user'
+    on EVERY data row (2 rows per sheet — fixture deliberately multi-row).
+  - GET single-user export: 'User ID' is ABSENT from the header row of BOTH sheets.
+$ npx vitest run tests/adminExportVerifyRound2.test.js
+  Test Files  1 passed (1)
+  Tests  2 passed (2)
+$ npx prettier --check tests/adminExportVerifyRound2.test.js
+  All matched files use Prettier code style!
+
+Choke point re-confirmed:
+$ grep -n "prisma" src/services/adminExportService.js      -> no matches
+$ (adminController.js lines 463-615, the four export handlers) grep "prisma" -> no matches
+  Export handlers still go through adminMetricsService / the transcript path only; no new
+  direct Prisma access was introduced by the fix.
+  tests/adminExportVerify.test.js:127 also re-asserts all four export routes leave
+  prisma.mentalHealthMetric untouched — green.
+
+Dependencies / schema:
+$ git diff -- package.json
+  Only the two round-1 additions (archiver ^8.0.0, exceljs ^4.4.0). No new dependency
+  in this round.
+$ git status --short prisma/
+  (empty — prisma/ unchanged)
+$ npx prisma validate
+  The schemas at prisma are valid 🚀
+
+$ git diff --stat -- src/
+  src/controllers/adminController.js  | 192 +++
+  src/routes/admin.js                 |   8 +
+  src/services/adminMetricsService.js |  32 +-
+  (adminExportService.js is still untracked/new, so it shows under ?? rather than in the
+  stat; its content was read directly, see section 1.)
+
+--------------------------------------------------------------------------------
+3. FINDINGS
+--------------------------------------------------------------------------------
+None blocking. The round-1 finding is resolved and covered by two independent probes.
+
+Non-blocking, carried forward from the coder's own residual-risk note (NOT a gate on
+this card, and not re-litigated here):
+ - Full `npm test` was not rerun this round; round 1 already records pre-existing red in
+   suites unrelated to this change.
+ - `prettier --check src/controllers/adminController.js` reports pre-existing style
+   issues elsewhere in that file, outside the three-line call-site fix.
+
+--------------------------------------------------------------------------------
+4. CONSTRAINTS HONORED
+--------------------------------------------------------------------------------
+No commit, push, merge, rebase, or deploy. No dev/prod compose run (no compose run at
+all this round — vitest ran locally). Only test-owned files written:
+tests/adminExportVerifyRound2.test.js and this report. No production code modified by
+the tester.

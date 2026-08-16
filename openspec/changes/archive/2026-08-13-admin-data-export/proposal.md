@@ -54,6 +54,6 @@ This change therefore establishes exports as server-generated, authorized artifa
 - Dependencies: an Excel writer (`exceljs`) and a ZIP writer (`archiver` or equivalent) are
   required. Both are new production dependencies and MUST be confirmed with Mulkooo before
   being added.
-- Frontend: `test-frontend/src/api/admin.js` gains blob-download helpers,
+- Frontend: `dev-frontend/src/api/admin.js` gains blob-download helpers,
   `AdminUserChatsView.vue` gains multi-select, and the metrics view gains download buttons.
 - Data: read-only. No schema change and no migration.

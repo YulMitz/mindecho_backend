@@ -27,8 +27,12 @@ export async function listDailyQuestions({ userId, from, to, page, pageSize }) {
         prisma.dailyQuestion.findMany({
             where,
             orderBy: { entryDate: 'desc' },
-            skip: (page - 1) * pageSize,
-            take: pageSize,
+            ...(page && pageSize
+                ? {
+                      skip: (page - 1) * pageSize,
+                      take: pageSize,
+                  }
+                : {}),
             select: {
                 id: true,
                 entryDate: true,
@@ -135,4 +139,28 @@ export async function listScales() {
         ...scale,
         questionCount: _count.questions,
     }));
+}
+
+export async function listSessionsForExport({ sessionIds }) {
+    return prisma.chatSession.findMany({
+        where: { sessionId: { in: sessionIds } },
+        select: {
+            id: true,
+            sessionId: true,
+            userId: true,
+            title: true,
+            chatbotType: true,
+            provider: true,
+            createdAt: true,
+            messages: {
+                orderBy: [{ timestamp: 'asc' }, { id: 'asc' }],
+                select: {
+                    id: true,
+                    messageType: true,
+                    content: true,
+                    timestamp: true,
+                },
+            },
+        },
+    });
 }

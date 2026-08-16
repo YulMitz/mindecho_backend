@@ -3,7 +3,11 @@
         <header class="admin-header">
             <h1>
                 Chat history
-                <span v-if="data?.user" class="muted" style="font-weight:400; font-size: 14px;">
+                <span
+                    v-if="data?.user"
+                    class="muted"
+                    style="font-weight: 400; font-size: 14px"
+                >
                     — {{ data.user.name || '—' }} ({{ data.user.email }})
                 </span>
             </h1>
@@ -18,6 +22,28 @@
         <div v-else-if="data" class="chats-layout">
             <aside class="session-pane admin-section">
                 <h2>Sessions ({{ data.pagination.totalSessions }})</h2>
+                <p v-if="exportError" class="error-msg">{{ exportError }}</p>
+                <div class="selection-toolbar">
+                    <label>
+                        <input
+                            type="checkbox"
+                            :checked="allCurrentPageSelected"
+                            :disabled="!data.sessions.length"
+                            @change="toggleCurrentPage"
+                        />
+                        Select this page
+                    </label>
+                    <button
+                        class="download-selected"
+                        type="button"
+                        :disabled="!selectedSessionIds.size || exportingBatch"
+                        @click="downloadSelected"
+                    >
+                        {{
+                            exportingBatch ? 'Preparing ZIP…' : '下載選取的對話'
+                        }}
+                    </button>
+                </div>
                 <p v-if="!data.sessions.length" class="muted">No sessions.</p>
                 <ul class="session-list">
                     <li
@@ -27,21 +53,59 @@
                         :class="{ active: selected?.id === s.id }"
                         @click="selected = s"
                     >
-                        <div class="session-title">{{ s.title || 'Untitled' }}</div>
+                        <input
+                            class="session-checkbox"
+                            type="checkbox"
+                            :checked="selectedSessionIds.has(s.sessionId)"
+                            @click.stop
+                            @change="toggleSession(s.sessionId, $event)"
+                        />
+                        <div class="session-title">
+                            {{ s.title || 'Untitled' }}
+                        </div>
                         <div class="session-meta">
                             <span class="badge">{{ s.chatbotType }}</span>
-                            <span class="badge muted-badge">{{ s.provider }}</span>
+                            <span class="badge muted-badge">{{
+                                s.provider
+                            }}</span>
                         </div>
                         <div class="session-sub">
-                            {{ s.messageCount }} msgs · {{ fmtDate(s.updatedAt) }}
+                            {{ s.messageCount }} msgs ·
+                            {{ fmtDate(s.updatedAt) }}
                         </div>
+                        <button
+                            class="single-download"
+                            type="button"
+                            :disabled="exportingSessionId === s.sessionId"
+                            @click.stop="downloadSingle(s)"
+                        >
+                            {{
+                                exportingSessionId === s.sessionId
+                                    ? 'Preparing…'
+                                    : 'Download transcript'
+                            }}
+                        </button>
                     </li>
                 </ul>
 
                 <div class="pagination">
-                    <button class="btn-ghost" :disabled="page <= 1" @click="changePage(page - 1)">Prev</button>
-                    <span class="page-ind">Page {{ page }} / {{ totalPages }}</span>
-                    <button class="btn-ghost" :disabled="page >= totalPages" @click="changePage(page + 1)">Next</button>
+                    <button
+                        class="btn-ghost"
+                        :disabled="page <= 1"
+                        @click="changePage(page - 1)"
+                    >
+                        Prev
+                    </button>
+                    <span class="page-ind"
+                        >Page {{ page }} / {{ totalPages }}</span
+                    >
+                    <button
+                        class="btn-ghost"
+                        :disabled="page >= totalPages"
+                        @click="changePage(page + 1)"
+                    >
+                        Next
+                    </button>
                 </div>
             </aside>
 
@@ -53,29 +117,74 @@
                             v-for="m in selected.messages"
                             :key="m.id"
                             class="msg"
-                            :class="m.messageType === 'USER' ? 'msg-user' : 'msg-model'"
+                            :class="
+                                m.messageType === 'USER'
+                                    ? 'msg-user'
+                                    : 'msg-model'
+                            "
                         >
                             <div class="msg-bubble">
                                 <div class="msg-content">{{ m.content }}</div>
-                                <div v-if="m.messageType === 'MODEL'" class="msg-meta">
+                                <div
+                                    v-if="m.messageType === 'MODEL'"
+                                    class="msg-meta"
+                                >
                                     <details v-if="m.metadata">
                                         <summary>metadata</summary>
                                         <div class="meta-grid">
-                                            <span>tokens in: {{ m.metadata?.tokens?.input ?? '—' }}</span>
-                                            <span>out: {{ m.metadata?.tokens?.output ?? '—' }}</span>
-                                            <span>total: {{ m.metadata?.tokens?.total ?? '—' }}</span>
-                                            <span>model: {{ m.metadata?.model ?? '—' }}</span>
-                                            <span>latency: {{ m.metadata?.latencyMs ?? '—' }}ms</span>
+                                            <span
+                                                >tokens in:
+                                                {{
+                                                    m.metadata?.tokens?.input ??
+                                                    '—'
+                                                }}</span
+                                            >
+                                            <span
+                                                >out:
+                                                {{
+                                                    m.metadata?.tokens
+                                                        ?.output ?? '—'
+                                                }}</span
+                                            >
+                                            <span
+                                                >total:
+                                                {{
+                                                    m.metadata?.tokens?.total ??
+                                                    '—'
+                                                }}</span
+                                            >
+                                            <span
+                                                >model:
+                                                {{
+                                                    m.metadata?.model ?? '—'
+                                                }}</span
+                                            >
+                                            <span
+                                                >latency:
+                                                {{
+                                                    m.metadata?.latencyMs ??
+                                                    '—'
+                                                }}ms</span
+                                            >
                                         </div>
                                     </details>
-                                    <span v-else class="muted">(no metadata — pre-Phase-4 message)</span>
+                                    <span v-else class="muted"
+                                        >(no metadata — pre-Phase-4
+                                        message)</span
+                                    >
                                 </div>
-                                <div class="msg-time muted">{{ fmtDate(m.timestamp) }}</div>
+                                <div class="msg-time muted">
+                                    {{ fmtDate(m.timestamp) }}
+                                </div>
                             </div>
                         </div>
                     </div>
-                    <p v-if="selected.messagesTruncated" class="muted truncated-note">
-                        Showing first {{ selected.messages.length }} messages of {{ selected.messageCount }} total
+                    <p
+                        v-if="selected.messagesTruncated"
+                        class="muted truncated-note"
+                    >
+                        Showing first {{ selected.messages.length }} messages of
+                        {{ selected.messageCount }} total
                     </p>
                 </template>
             </main>
@@ -86,7 +195,11 @@
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
-import { getUserChats } from '../api/admin.js';
+import {
+    downloadSessionsArchive,
+    downloadSessionTranscript,
+    getUserChats,
+} from '../api/admin.js';
 import '../styles/admin.css';
 
 const route = useRoute();
@@ -96,12 +209,30 @@ const data = ref(null);
 const selected = ref(null);
 const loading = ref(true);
 const error = ref('');
+const exportError = ref('');
+const exportingBatch = ref(false);
+const exportingSessionId = ref(null);
+const selectedSessionIds = ref(new Set());
 const page = ref(1);
 const pageSize = 50;
 
 const totalPages = computed(() => {
     if (!data.value) return 1;
-    return Math.max(1, Math.ceil(data.value.pagination.totalSessions / data.value.pagination.pageSize));
+    return Math.max(
+        1,
+        Math.ceil(
+            data.value.pagination.totalSessions / data.value.pagination.pageSize
+        )
+    );
+});
+const allCurrentPageSelected = computed(() => {
+    const sessions = data.value?.sessions || [];
+    return (
+        sessions.length > 0 &&
+        sessions.every((session) =>
+            selectedSessionIds.value.has(session.sessionId)
+        )
+    );
 });
 
 async function load() {
@@ -110,6 +241,8 @@ async function load() {
     try {
         data.value = await getUserChats(userId, page.value, pageSize);
         selected.value = data.value.sessions[0] || null;
+        selectedSessionIds.value = new Set();
+        exportError.value = '';
     } catch (err) {
         const msg = err.message || '';
         error.value = /admin only|Forbidden/i.test(msg)
@@ -122,6 +255,44 @@ async function load() {
 
 function changePage(p) {
     page.value = p;
+}
+
+function toggleSession(sessionId, event) {
+    const next = new Set(selectedSessionIds.value);
+    if (event.target.checked) next.add(sessionId);
+    else next.delete(sessionId);
+    selectedSessionIds.value = next;
+}
+
+function toggleCurrentPage(event) {
+    selectedSessionIds.value = event.target.checked
+        ? new Set(data.value.sessions.map((session) => session.sessionId))
+        : new Set();
+}
+
+async function downloadSelected() {
+    exportingBatch.value = true;
+    exportError.value = '';
+    try {
+        await downloadSessionsArchive(userId, [...selectedSessionIds.value]);
+    } catch (err) {
+        exportError.value =
+            err.message || 'Failed to export selected sessions.';
+    } finally {
+        exportingBatch.value = false;
+    }
+}
+
+async function downloadSingle(session) {
+    exportingSessionId.value = session.sessionId;
+    exportError.value = '';
+    try {
+        await downloadSessionTranscript(session.sessionId);
+    } catch (err) {
+        exportError.value = err.message || 'Failed to export the session.';
+    } finally {
+        exportingSessionId.value = null;
+    }
 }
 
 watch(page, load);
@@ -142,11 +313,39 @@ function fmtDate(d) {
 }
 
 @media (max-width: 800px) {
-    .chats-layout { grid-template-columns: 1fr; }
+    .chats-layout {
+        grid-template-columns: 1fr;
+    }
 }
 
-.session-pane h2 { margin-bottom: 8px; }
-.session-list { list-style: none; padding: 0; margin: 0; }
+.session-pane h2 {
+    margin-bottom: 8px;
+}
+.selection-toolbar {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 12px;
+    font-size: 12px;
+}
+.download-selected,
+.single-download {
+    border: 1px solid #a7f3d0;
+    border-radius: 5px;
+    padding: 5px 8px;
+    color: #047857;
+    background: #ecfdf5;
+    cursor: pointer;
+}
+.download-selected:disabled,
+.single-download:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+}
+.session-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
 .session-item {
     padding: 10px;
     border-radius: 6px;
@@ -154,11 +353,35 @@ function fmtDate(d) {
     margin-bottom: 4px;
     border: 1px solid transparent;
 }
-.session-item:hover { background: #f9fafb; }
-.session-item.active { background: #eef2ff; border-color: #c7d2fe; }
-.session-title { font-size: 13px; font-weight: 500; color: #374151; }
-.session-meta { display: flex; gap: 4px; margin-top: 4px; }
-.session-sub { font-size: 11px; color: #9ca3af; margin-top: 4px; }
+.session-item:hover {
+    background: #f9fafb;
+}
+.session-item.active {
+    background: #eef2ff;
+    border-color: #c7d2fe;
+}
+.session-checkbox {
+    float: right;
+}
+.session-title {
+    font-size: 13px;
+    font-weight: 500;
+    color: #374151;
+}
+.session-meta {
+    display: flex;
+    gap: 4px;
+    margin-top: 4px;
+}
+.session-sub {
+    font-size: 11px;
+    color: #9ca3af;
+    margin-top: 4px;
+}
+.single-download {
+    margin-top: 7px;
+    font-size: 11px;
+}
 
 .badge {
     font-size: 10px;
@@ -169,7 +392,10 @@ function fmtDate(d) {
     background: #dbeafe;
     color: #1e40af;
 }
-.badge.muted-badge { background: #f3f4f6; color: #6b7280; }
+.badge.muted-badge {
+    background: #f3f4f6;
+    color: #6b7280;
+}
 
 .pagination {
     display: flex;
@@ -178,7 +404,10 @@ function fmtDate(d) {
     margin-top: 12px;
     gap: 8px;
 }
-.page-ind { font-size: 12px; color: #6b7280; }
+.page-ind {
+    font-size: 12px;
+    color: #6b7280;
+}
 
 .messages {
     display: flex;
@@ -188,9 +417,15 @@ function fmtDate(d) {
     overflow-y: auto;
 }
 
-.msg { display: flex; }
-.msg-user { justify-content: flex-end; }
-.msg-model { justify-content: flex-start; }
+.msg {
+    display: flex;
+}
+.msg-user {
+    justify-content: flex-end;
+}
+.msg-model {
+    justify-content: flex-start;
+}
 
 .msg-bubble {
     max-width: 80%;
@@ -199,21 +434,45 @@ function fmtDate(d) {
     font-size: 13px;
 }
 
-.msg-user .msg-bubble { background: #6366f1; color: white; }
-.msg-model .msg-bubble { background: #f3f4f6; color: #1f2937; }
+.msg-user .msg-bubble {
+    background: #6366f1;
+    color: white;
+}
+.msg-model .msg-bubble {
+    background: #f3f4f6;
+    color: #1f2937;
+}
 
-.msg-content { white-space: pre-wrap; word-wrap: break-word; }
+.msg-content {
+    white-space: pre-wrap;
+    word-wrap: break-word;
+}
 
 .msg-meta {
     margin-top: 8px;
     font-size: 11px;
     color: #6b7280;
 }
-.msg-meta details summary { cursor: pointer; }
-.meta-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.msg-meta details summary {
+    cursor: pointer;
+}
+.meta-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
+}
 
-.msg-time { font-size: 10px; margin-top: 4px; }
-.msg-user .msg-time { color: #e0e7ff; }
+.msg-time {
+    font-size: 10px;
+    margin-top: 4px;
+}
+.msg-user .msg-time {
+    color: #e0e7ff;
+}
 
-.truncated-note { margin-top: 12px; text-align: center; }
+.truncated-note {
+    margin-top: 12px;
+    text-align: center;
+}
 </style>

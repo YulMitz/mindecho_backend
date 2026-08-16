@@ -7,6 +7,10 @@ import {
     getUserChats,
     getUserDailyQuestions,
     getUserScaleSessions,
+    exportUserMetrics,
+    exportMetricsBatch,
+    exportSessionTranscript,
+    exportSessionsBatch,
     listScales,
 } from '../controllers/adminController.js';
 
@@ -19,6 +23,10 @@ router.get('/llm-stats', llmStats);
 router.get('/users/:userId/chats', getUserChats);
 router.get('/users/:userId/daily-questions', getUserDailyQuestions);
 router.get('/users/:userId/scale-sessions', getUserScaleSessions);
+router.get('/users/:userId/metrics/export.xlsx', exportUserMetrics);
+router.post('/export/metrics.xlsx', exportMetricsBatch);
+router.get('/sessions/:sessionId/export.txt', exportSessionTranscript);
+router.post('/export/sessions', exportSessionsBatch);
 router.get('/scales', listScales);
 
 export default router;

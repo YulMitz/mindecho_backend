@@ -4,6 +4,17 @@ import {
     listScaleSessions as listScaleSessionsService,
     listScales as listScalesService,
 } from '../services/adminMetricsService.js';
+import {
+    buildSessionsArchive,
+    buildSessionTranscript,
+    buildMetricsWorkbook,
+    InvalidSessionOwnershipError,
+    loadSessionForExport,
+    MAX_SESSIONS_PER_ARCHIVE,
+    MAX_USERS_PER_WORKBOOK,
+    sessionTranscriptFilename,
+    UnknownUserIdsError,
+} from '../services/adminExportService.js';
 
 const prisma = new PrismaClient();
 
@@ -16,6 +27,8 @@ const MAX_PAGE_SIZE = 200;
 const MAX_MESSAGES_PER_SESSION = 500;
 const ISO_8601_RE =
     /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+const XLSX_CONTENT_TYPE =
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 function parseIsoDate(value, { endOfDay = false } = {}) {
     if (value == null || value === '') return null;
@@ -28,6 +41,31 @@ function parseIsoDate(value, { endOfDay = false } = {}) {
     if (Number.isNaN(date.getTime())) return undefined;
     if (dateOnly && date.toISOString().slice(0, 10) !== value) return undefined;
     return date;
+}
+
+function generationDate() {
+    return new Date(Date.now() + TAIPEI_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function safeFilenamePart(value) {
+    return String(value).replace(/[^a-zA-Z0-9._-]/g, '_');
+}
+
+function parseExportDateRange(fromValue, toValue) {
+    const from = parseIsoDate(fromValue);
+    const to = parseIsoDate(toValue, { endOfDay: true });
+    if (from === undefined || to === undefined || (from && to && from > to)) {
+        return null;
+    }
+    return { from, to };
+}
+
+async function sendWorkbook(res, workbook, filename) {
+    res.setHeader('Content-Type', XLSX_CONTENT_TYPE);
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    await workbook.xlsx.write(res);
+    res.end();
 }
 
 // Returns Monday-00:00 Taipei (as a UTC Date) for the week containing `now`,
@@ -422,6 +460,156 @@ export const getUserScaleSessions = async (req, res, next) => {
     }
 };
 
+// ─── Admin metrics exports ───────────────────────────────────────────────────
+export const exportUserMetrics = async (req, res, next) => {
+    try {
+        const range = parseExportDateRange(req.query.from, req.query.to);
+        if (!range) {
+            return res
+                .status(400)
+                .json({ message: 'Invalid ISO-8601 date range' });
+        }
+
+        const userId = req.params.userId;
+        const workbook = await buildMetricsWorkbook({
+            userIds: [userId],
+            ...range,
+            includeUserId: false,
+        });
+        return await sendWorkbook(
+            res,
+            workbook,
+            `metrics_${safeFilenamePart(userId)}_${generationDate()}.xlsx`
+        );
+    } catch (err) {
+        if (err instanceof UnknownUserIdsError) {
+            return res.status(404).json({ message: 'User not found' });
+        }
+        if (res.headersSent) return res.destroy(err);
+        return next(err);
+    }
+};
+
+export const exportMetricsBatch = async (req, res, next) => {
+    try {
+        const { userIds, from: fromValue, to: toValue } = req.body || {};
+        if (!Array.isArray(userIds) || userIds.length === 0) {
+            return res
+                .status(400)
+                .json({ message: 'userIds must not be empty' });
+        }
+        if (userIds.length > MAX_USERS_PER_WORKBOOK) {
+            return res.status(400).json({
+                message: `userIds cannot exceed ${MAX_USERS_PER_WORKBOOK}`,
+            });
+        }
+        if (
+            userIds.some(
+                (userId) => typeof userId !== 'string' || !userId.trim()
+            )
+        ) {
+            return res
+                .status(400)
+                .json({ message: 'userIds must contain strings' });
+        }
+
+        const range = parseExportDateRange(fromValue, toValue);
+        if (!range) {
+            return res
+                .status(400)
+                .json({ message: 'Invalid ISO-8601 date range' });
+        }
+
+        const uniqueUserIds = [...new Set(userIds)];
+        const workbook = await buildMetricsWorkbook({
+            userIds: uniqueUserIds,
+            ...range,
+            includeUserId: true,
+        });
+        return await sendWorkbook(
+            res,
+            workbook,
+            `metrics_batch_${generationDate()}.xlsx`
+        );
+    } catch (err) {
+        if (err instanceof UnknownUserIdsError) {
+            return res.status(400).json({ message: err.message });
+        }
+        if (res.headersSent) return res.destroy(err);
+        return next(err);
+    }
+};
+
+export const exportSessionTranscript = async (req, res, next) => {
+    try {
+        const session = await loadSessionForExport(req.params.sessionId);
+        if (!session)
+            return res.status(404).json({ message: 'Session not found' });
+
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="${sessionTranscriptFilename(session)}"`
+        );
+        res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+        return res.end(buildSessionTranscript(session));
+    } catch (err) {
+        if (res.headersSent) return res.destroy(err);
+        return next(err);
+    }
+};
+
+export const exportSessionsBatch = async (req, res, next) => {
+    try {
+        const { userId, sessionIds } = req.body || {};
+        if (typeof userId !== 'string' || !userId.trim()) {
+            return res.status(400).json({ message: 'userId is required' });
+        }
+        if (!Array.isArray(sessionIds) || sessionIds.length === 0) {
+            return res
+                .status(400)
+                .json({ message: 'sessionIds must not be empty' });
+        }
+        if (sessionIds.length > MAX_SESSIONS_PER_ARCHIVE) {
+            return res.status(400).json({
+                message: `sessionIds cannot exceed ${MAX_SESSIONS_PER_ARCHIVE}`,
+            });
+        }
+        if (
+            sessionIds.some(
+                (sessionId) =>
+                    typeof sessionId !== 'string' || !sessionId.trim()
+            )
+        ) {
+            return res
+                .status(400)
+                .json({ message: 'sessionIds must contain strings' });
+        }
+
+        const uniqueSessionIds = [...new Set(sessionIds)];
+        const archive = await buildSessionsArchive({
+            userId,
+            sessionIds: uniqueSessionIds,
+        });
+
+        res.setHeader('Content-Type', 'application/zip');
+        res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="sessions_${safeFilenamePart(userId)}_${generationDate()}.zip"`
+        );
+        res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+        archive.on('error', (err) => res.destroy(err));
+        archive.pipe(res);
+        return await archive.finalize();
+    } catch (err) {
+        if (err instanceof InvalidSessionOwnershipError) {
+            return res.status(400).json({ message: err.message });
+        }
+        if (res.headersSent) return res.destroy(err);
+        return next(err);
+    }
+};
+
 // ─── GET /api/admin/scales ────────────────────────────────────────────────────
 export const listScales = async (req, res, next) => {
     try {
@@ -437,5 +625,9 @@ export default {
     getUserChats,
     getUserDailyQuestions,
     getUserScaleSessions,
+    exportUserMetrics,
+    exportMetricsBatch,
+    exportSessionTranscript,
+    exportSessionsBatch,
     listScales,
 };

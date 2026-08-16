@@ -1,0 +1,246 @@
+REQUEST_CHANGES — admin-data-export (round 1)
+
+Branch: feat/admin-data-export (uncommitted working tree, verified via `git diff main`)
+
+=====================================================================
+FINDINGS
+=====================================================================
+
+F1 (correctness vs criteria — blocking)
+src/services/adminExportService.js:94
+  `const includeUserId = userIds.length > 1;`
+
+Failure scenario: an admin selects exactly ONE user in the AdminUsersView
+multi-select and clicks "下載選取使用者 (1)". The frontend calls
+downloadMetricsBatch(['u-123']) -> POST /api/admin/export/metrics.xlsx with
+userIds:['u-123']. The workbook produced has NO "User ID" column on either
+worksheet. Spec line 66 requires, for the batch endpoint, "every row SHALL
+carry the identifier of the user it belongs to" — unconditionally, not "when
+more than one user was requested". The verify card repeats this as
+"user id column on batch exports". Two such single-user batch workbooks are
+then indistinguishable once downloaded and merged for cohort analysis, which
+is exactly the de-identification boundary this change exists to protect.
+
+Reproduced by tests/adminExportVerify.test.js:92 (currently RED):
+  AssertionError: expected [ 'Timestamp (Asia/Taipei)', …(5) ] to include 'User ID'
+
+Suggested fix: make user-id inclusion a property of the CALL SITE, not of the
+list length. e.g. add an explicit `includeUserId` argument to
+buildMetricsWorkbook({ userIds, from, to, includeUserId }), pass `true` from
+exportMetricsBatch (adminController.js:~510) and `false` from
+exportUserMetrics (adminController.js:~465). Leave the single-user GET route
+unchanged. tests/adminExportVerify.test.js should then go green unmodified.
+
+F2 (maintainability — non-blocking, fix while you are in the file)
+dev-frontend/src/views/AdminUsersView.vue:~205 (toggleAll / exportSelected)
+Failure scenario: an admin ticks "Select all users" on an instance with 40
+users; exportSelected posts 40 ids, the server correctly rejects with 400
+"userIds cannot exceed 25", and the admin sees a raw limit error with no way
+to know the cap in advance. Suggested fix: surface MAX_USERS_PER_WORKBOOK in
+the toolbar label and disable the export button above the cap, or trim the
+selection in toggleAll. Not blocking — the server refuses safely and no
+partial file is emitted (verified).
+
+=====================================================================
+SPEC SCENARIO-BY-SCENARIO STATUS
+(openspec/changes/admin-data-export/specs/admin-data-export/spec.md)
+=====================================================================
+
+Requirement: Exports are generated on the server
+  L8  Export requested by an admin ................................. PASS
+      All four handlers build server-side and stream; no client-side
+      generation anywhere in dev-frontend/src/api/admin.js.
+  L12 Non-admin requests an export ................................. PASS
+      403 on all four routes, JSON content-type, no Content-Disposition,
+      body does not begin with "PK". (adminExport.test.js, ran myself)
+  L16 Unauthenticated request ...................................... PASS  401 on all four routes.
+  L20 Export reads same data as the view ........................... PASS  (see CHOKE POINT below)
+
+Requirement: A user's metrics export as an Excel workbook
+  L28 Admin exports one user's metrics ............................. PASS
+      XLSX content-type + attachment filename metrics_<userId>_<YYYY-MM-DD>.xlsx
+      (adminController.js:466-478).
+  L33 Workbook separates the two data kinds ........................ PASS
+      Two worksheets parsed from the buffer: "Daily Self-Reports",
+      "Questionnaires". Never merged.
+  L38 Every row carries its timestamp first ........................ PASS
+      Column A is a real JS Date cell (ExcelJS writes a numeric serial, not a
+      string) with numFmt yyyy-mm-dd hh:mm:ss. Asia/Taipei achieved by a fixed
+      +8h shift (adminExportService.js:31-33); ExcelJS's dateToExcel uses
+      d.getTime() only (node_modules/exceljs/lib/utils/utils.js:55), so the
+      serial is host-TZ independent — the shift is correct and stable.
+      Verified: UTC 2026-08-12T00:00Z renders as the Taipei 08:00 instant.
+  L43 Questionnaire answers are included ........................... PASS
+      Timestamp, Instrument Code, Instrument Name, Total Score, Answers.
+  L47 Date range narrows the export ................................ PASS
+      from/to reach Prisma as gte/lte with to snapped to 23:59:59.999.
+  L51 User has no data in range .................................... PASS
+      Valid workbook, both sheets rowCount == 1 (header only).
+  L55 Unknown user ................................................. PASS  404 JSON, no file.
+
+Requirement: Multiple users' metrics export as one workbook
+  L63 Admin exports a batch of users ............................... FAIL  → F1
+      Multi-user case is correct (User ID column present, rows attributed).
+      Single-element batch silently drops the column.
+  L68 Batch contains an unknown user ............................... PASS
+      400 naming every unknown id, no partial file, no Content-Disposition.
+  L72 Empty selection .............................................. PASS  400.
+  L76 Batch size is bounded ........................................ PASS  400 stating the 25 limit.
+
+Requirement: A chat session exports as a plain-text transcript
+  L83 Admin downloads one session .................................. PASS
+      text/plain; charset=utf-8, filename <YYYY-MM-DD>_<sessionId>.txt.
+  L88 Transcript carries a header .................................. PASS
+      Session ID, Title, User ID, Chatbot Type, Provider, Created At
+      (Asia/Taipei), Message Count — all seven present.
+  L92 Each message attributed and timestamped ...................... PASS
+      [Taipei ts] USER|MODEL, sorted ascending with id tiebreak; DB order is
+      also [{timestamp asc},{id asc}].
+  L97 Transcript is complete ....................................... PASS  (see COMPLETENESS below)
+  L101 Unknown session ............................................. PASS  404, no headers.
+
+Requirement: Multiple sessions export as one archive
+  L109 Admin downloads selected sessions ........................... PASS
+      Real ZIP parsed from the response buffer (central directory walked,
+      DEFLATE inflated); entries are the same transcript format.
+  L114 Archive entries distinctly named ............................ PASS
+      <creation-date>_<sessionId>.txt; sessionId is unique in schema
+      (prisma/models/LLM.prisma:4 @unique), so no collision is possible.
+  L118 Session not owned by the user ............................... PASS
+      Ownership resolved BEFORE any header is set
+      (adminExportService.js:202-207); 400, zero archive bytes. Missing ids
+      are caught by the same check.
+  L122 Empty selection ............................................. PASS  400.
+  L126 Selection size bounded ...................................... PASS  400 stating the 50 limit.
+
+Requirement: The backoffice offers selection and download controls
+  L134 Selecting several sessions .................................. PASS (code-level)
+  L138 Nothing is selected ......................................... PASS
+      :disabled="!selectedSessionIds.size" — button is inert, no request.
+  L142 Downloading metrics from the view ........................... PASS
+      appliedFilters (the range actually applied to the view) is what the
+      download sends — not the un-applied input values. Good catch by coder.
+  L146 Export failure is reported .................................. PASS
+      download() checks response.ok BEFORE reading the blob, so an error body
+      is never saved as a file; message is surfaced in exportError/error.
+
+Requirement: Exports never include the deprecated metric model
+  L153 Workbook contents are bounded ............................... PASS
+      No reference to mentalHealthMetric anywhere in adminExportService.js,
+      adminMetricsService.js, or the export handlers; asserted at runtime for
+      all four routes in tests/adminExportVerify.test.js:120.
+
+=====================================================================
+EXPLICIT CHECKS DEMANDED BY THE CARD
+=====================================================================
+
+CHOKE POINT — CONFIRMED, no bypass.
+  I checked this specifically. src/services/adminExportService.js imports only
+  listDailyQuestions, listScaleSessions, listSessionsForExport from
+  adminMetricsService.js (lines 3-7) and contains no `prisma` import and no
+  Prisma call. The four handlers in adminController.js (exportUserMetrics,
+  exportMetricsBatch, exportSessionTranscript, exportSessionsBatch) call only
+  adminExportService functions — none of them touch the module-level
+  `prisma` client that the older handlers use. The single-user metrics
+  workbook and the JSON endpoint GET /users/:id/daily-questions now share
+  listDailyQuestions; pagination was made optional (adminMetricsService.js:30)
+  rather than forked, which is the right shape. Session reads go through the
+  new listSessionsForExport in the SAME service. Verdict on this criterion:
+  the boundary holds.
+
+COMPLETENESS — CONFIRMED by construction, not on faith.
+  MAX_MESSAGES_PER_SESSION = 500 lives in adminController.js:27 and is applied
+  only to the paginated getUserChats view (adminController.js:360).
+  listSessionsForExport (adminMetricsService.js:~145) has no `take`. I ran the
+  coder's 501-message case and it emits "Message Count: 501", contains
+  message-content-500, and matches exactly 501 speaker lines; the test also
+  asserts the built Prisma query has no `take` property. Independently
+  re-asserted no skip/take on the metrics path in
+  tests/adminExportVerify.test.js:163.
+
+NO PARTIAL ARTIFACTS — CONFIRMED.
+  Unknown user (batch), cross-user session id, over-limit (25 users / 50
+  sessions), empty list, and inverted date range all return 400/404 with
+  application/json, an undefined Content-Disposition, and a body that is not
+  ZIP/XLSX. Every validation is ordered before the first setHeader, so no
+  response can be half-written.
+
+WORKBOOK STRUCTURE — CONFIRMED by parsing the buffer, not by status code.
+  ExcelJS.Workbook().xlsx.load(res._getBuffer()) in both the coder's suite and
+  mine. Two worksheets, timestamp first column as a real date-time cell,
+  Asia/Taipei wall time, user-id column present on multi-user batches — and
+  ABSENT on a single-user batch, which is F1.
+
+AUTHORIZATION — CONFIRMED by running requests. 401 unauthenticated and 403
+  non-admin on all four routes; router.use(authenticate, requireAdmin)
+  precedes every export route (src/routes/admin.js:19-29). No file bytes in
+  either error body.
+
+MentalHealthMetric — CONFIRMED not queried on any export path.
+
+prisma/migrations/ — CONFIRMED unchanged (`git diff main --stat -- prisma/`
+  is empty). `npx prisma validate` → "The schemas at prisma are valid".
+
+DEPENDENCIES — CONFIRMED. package.json adds exactly two direct deps:
+  archiver ^8.0.0 and exceljs ^4.4.0, both pre-approved. Everything else new
+  in package-lock.json is a transitive of those two (jszip, fast-csv,
+  compress-commons, crc32-stream, lodash.* singles, readable-stream, tar/zip
+  helpers, bare-*). No third direct dependency. Installed versions on disk are
+  archiver 8.0.0 and exceljs 4.4.0. Note: archiver 8 is ESM-only with a named
+  `ZipArchive` export — the `import { ZipArchive } from 'archiver'` at
+  adminExportService.js:2 is correct for this version (confirmed against
+  node_modules/archiver/index.js), not the legacy default-function API.
+
+=====================================================================
+NOT VERIFIED, AND WHY
+=====================================================================
+
+1. Browser-driven dev-frontend. The card asks me to drive the multi-select
+   and download controls. I did NOT do this. Driving it requires a running
+   API + DB, and AGENTS.md forbids me from bringing up docker-compose.dev.yml;
+   docker-compose.test.yml has no dev-frontend service to serve the SPA
+   against a seeded database. Standing up an ad-hoc dev server would need
+   changes outside my permitted paths (tests/, .github/workflows/test.yml,
+   docker-compose.test.yml, vitest.*). I verified the UI at code level plus a
+   passing production build instead. The four UI scenarios above are marked
+   PASS on that basis; treat L134 in particular as code-reviewed, not
+   click-tested.
+2. Real Excel/LibreOffice rendering of the workbook. I verified the cell is a
+   true date serial with the right numFmt by parsing the buffer; I did not
+   open it in a spreadsheet application.
+3. Full `npm test`. It is red on this repo for pre-existing, unrelated reasons
+   (Vitest collecting everything-claude-code self-running scripts, stale
+   INITIAL_MAX_ROUNDS expectations, integration env, live provider calls). I
+   confirmed the failures are not caused by this branch by running the admin
+   suites in isolation. Not this card's scope.
+4. Behaviour under a genuine mid-stream writer/archiver failure (disk/socket
+   error after headers are sent). The destroy-on-error path is present at
+   adminController.js (res.destroy(err) / archive.on('error')) but I did not
+   fault-inject it.
+
+=====================================================================
+EVIDENCE — every command run, and its actual result
+=====================================================================
+
+git status --short                      -> 11 modified, 2 untracked (adminExportService.js, adminExport.test.js); branch feat/admin-data-export
+git diff main --stat                    -> 11 files, +2211/-103
+git diff main -- prisma/                -> EMPTY (migrations and schema untouched)
+git diff main -- src/... package.json   -> read in full; findings above
+npx prisma validate                     -> "The schemas at prisma are valid 🚀"
+npx vitest run tests/adminExport.test.js -> PASS 1 file / 22 tests
+npx vitest run tests/adminExport.test.js tests/adminMetrics.test.js
+                                        -> PASS 2 files / 46 tests
+npx vitest run tests/adminExportVerify.test.js (tester-authored)
+                                        -> 3 passed, 1 FAILED
+                                           FAIL "POST /export/metrics.xlsx with ONE userId still carries a User ID column"
+                                           expected [ 'Timestamp (Asia/Taipei)', …(5) ] to include 'User ID'
+cd dev-frontend && npm run build        -> PASS, "✓ built in 537ms", Admin* chunks emitted
+npx prettier --write tests/adminExportVerify.test.js -> formatted, clean
+grep mentalHealthMetric in export path  -> no matches
+inspect node_modules/archiver/index.js  -> exports class ZipArchive (v8.0.0, "type":"module")
+inspect node_modules/exceljs/lib/utils/utils.js:55 -> dateToExcel uses d.getTime() only (TZ-independent)
+git diff main -- package-lock.json | new top-level entries -> all transitives of exceljs/archiver
+
+Files I added (within my permitted scope, tests/ only):
+/home/mindecho_backend/tests/adminExportVerify.test.js
+No production code was modified by me.

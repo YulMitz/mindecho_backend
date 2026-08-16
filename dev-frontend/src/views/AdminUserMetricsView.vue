@@ -42,6 +42,14 @@
             <button class="filter-button" type="submit" :disabled="loading">
                 Apply
             </button>
+            <button
+                class="filter-button download-button"
+                type="button"
+                :disabled="loading || downloading"
+                @click="downloadMetrics"
+            >
+                {{ downloading ? 'Preparing workbook…' : '下載目前資料' }}
+            </button>
         </form>
 
         <p v-if="error" class="error-msg admin-section">{{ error }}</p>
@@ -188,6 +196,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import {
+    downloadUserMetrics,
     getScales,
     getUserDailyQuestions,
     getUserScaleSessions,
@@ -204,7 +213,9 @@ const from = ref('');
 const to = ref('');
 const scaleCode = ref('');
 const loading = ref(true);
+const downloading = ref(false);
 const error = ref('');
+const appliedFilters = ref({ from: '', to: '' });
 
 const dailyMetrics = [
     { key: 'physical', label: 'Physical', color: '#4f46e5' },
@@ -300,12 +311,25 @@ async function loadMetrics() {
         dailyRecords.value = dailyData.records || [];
         scaleRecords.value = scaleData.records || [];
         scales.value = scaleDataCatalogue.scales || [];
+        appliedFilters.value = { ...filters };
     } catch (err) {
         error.value = err.message || 'Failed to load user metrics.';
         dailyRecords.value = [];
         scaleRecords.value = [];
     } finally {
         loading.value = false;
+    }
+}
+
+async function downloadMetrics() {
+    downloading.value = true;
+    error.value = '';
+    try {
+        await downloadUserMetrics(userId, appliedFilters.value);
+    } catch (err) {
+        error.value = err.message || 'Failed to export user metrics.';
+    } finally {
+        downloading.value = false;
     }
 }
 
@@ -353,6 +377,10 @@ onMounted(loadMetrics);
 .filter-button:disabled {
     cursor: wait;
     opacity: 0.65;
+}
+
+.download-button {
+    background: #047857;
 }
 
 .metrics-section h2 {
