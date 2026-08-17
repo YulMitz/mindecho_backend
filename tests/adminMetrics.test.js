@@ -8,6 +8,7 @@ const prisma = vi.hoisted(() => ({
     user: {
         findUnique: vi.fn(),
         findMany: vi.fn(),
+        count: vi.fn(),
     },
     dailyQuestion: {
         count: vi.fn(),
@@ -50,6 +51,7 @@ const adminUser = {
     userId: 'admin-user',
     email: 'admin@example.com',
     isActive: true,
+    role: 'DEV',
 };
 const targetUser = {
     id: 'target-pk',
@@ -74,7 +76,10 @@ const executeRequest = async (options) => {
 };
 
 const authHeaders = () => ({
-    Authorization: `Bearer ${jwt.sign({ id: adminUser.id }, process.env.JWT_SECRET)}`,
+    Authorization: `Bearer ${jwt.sign(
+        { id: adminUser.id, accountClass: 'user', tokenType: 'access' },
+        process.env.JWT_SECRET
+    )}`,
 });
 
 beforeEach(() => {
@@ -82,6 +87,7 @@ beforeEach(() => {
     process.env.JWT_SECRET = 'admin-metrics-test-secret';
     process.env.ADMIN_USERNAMES = adminUser.email;
     userService.findById.mockResolvedValue(adminUser);
+    prisma.user.count.mockResolvedValue(1);
 });
 
 describe('admin metrics visibility', () => {
@@ -528,6 +534,7 @@ describe('admin metrics visibility', () => {
         userService.findById.mockResolvedValue({
             ...adminUser,
             email: 'member@example.com',
+            role: 'USER',
         });
 
         const res = await executeRequest({

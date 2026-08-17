@@ -1,5 +1,6 @@
 import { PrismaClient } from '../../prisma-client/index.js';
 import {
+    listUsers as listUsersService,
     listDailyQuestions as listDailyQuestionsService,
     listScaleSessions as listScaleSessionsService,
     listScales as listScalesService,
@@ -78,7 +79,10 @@ export function taipeiWeekRange(now = new Date()) {
             taipeiNow.getUTCFullYear(),
             taipeiNow.getUTCMonth(),
             taipeiNow.getUTCDate() - dow,
-            0, 0, 0, 0,
+            0,
+            0,
+            0,
+            0
         )
     );
     const weekStartUtc = new Date(
@@ -97,53 +101,8 @@ function taipeiDateString(date) {
 // ─── GET /api/admin/users ────────────────────────────────────────────────────
 export const listUsers = async (req, res, next) => {
     try {
-        const users = await prisma.user.findMany({
-            orderBy: { createdAt: 'desc' },
-            select: {
-                id: true,
-                userId: true,
-                email: true,
-                name: true,
-                isActive: true,
-                lastLoginAt: true,
-                createdAt: true,
-                dataAnalysisConsent: true,
-            },
-        });
-
-        const userHandles = users.map((u) => u.userId).filter(Boolean);
-
-        const [msgGroups, sessGroups, lastMsgGroups] = await Promise.all([
-            prisma.message.groupBy({
-                by: ['userId'],
-                where: { userId: { in: userHandles } },
-                _count: { _all: true },
-            }),
-            prisma.chatSession.groupBy({
-                by: ['userId'],
-                where: { userId: { in: userHandles } },
-                _count: { _all: true },
-            }),
-            prisma.message.groupBy({
-                by: ['userId'],
-                where: { userId: { in: userHandles } },
-                _max: { timestamp: true },
-            }),
-        ]);
-
-        const msgMap = new Map(msgGroups.map((g) => [g.userId, g._count._all]));
-        const sessMap = new Map(sessGroups.map((g) => [g.userId, g._count._all]));
-        const lastMap = new Map(
-            lastMsgGroups.map((g) => [g.userId, g._max.timestamp])
-        );
-
         return res.json({
-            users: users.map((u) => ({
-                ...u,
-                messageCount: msgMap.get(u.userId) ?? 0,
-                sessionCount: sessMap.get(u.userId) ?? 0,
-                lastMessageAt: lastMap.get(u.userId) ?? null,
-            })),
+            users: await listUsersService({ callerScope: req.callerScope }),
         });
     } catch (err) {
         next(err);
@@ -156,8 +115,12 @@ export const llmStats = async (req, res, next) => {
         const now = new Date();
         const days = STATS_WINDOW_DAYS;
         const todayTaipeiStr = taipeiDateString(now);
-        const todayTaipeiMidnightUtc = new Date(`${todayTaipeiStr}T00:00:00+08:00`);
-        const from = new Date(todayTaipeiMidnightUtc.getTime() - (days - 1) * 24 * 3600_000);
+        const todayTaipeiMidnightUtc = new Date(
+            `${todayTaipeiStr}T00:00:00+08:00`
+        );
+        const from = new Date(
+            todayTaipeiMidnightUtc.getTime() - (days - 1) * 24 * 3600_000
+        );
         const to = new Date(todayTaipeiMidnightUtc.getTime() + 24 * 3600_000);
 
         // Pull all MODEL messages in the window with the fields we need.
@@ -179,7 +142,7 @@ export const llmStats = async (req, res, next) => {
             const t = m?.metadata?.tokens || {};
             const input = Number(t.input) || 0;
             const output = Number(t.output) || 0;
-            const total = Number(t.total) || (input + output);
+            const total = Number(t.total) || input + output;
             return { input, output, total };
         };
 
@@ -202,19 +165,31 @@ export const llmStats = async (req, res, next) => {
             totals.totalTokens += total;
 
             const cb = m.chatbotType || 'UNKNOWN';
-            const cur1 = byChatbotMap.get(cb) || { chatbotType: cb, requestCount: 0, totalTokens: 0 };
+            const cur1 = byChatbotMap.get(cb) || {
+                chatbotType: cb,
+                requestCount: 0,
+                totalTokens: 0,
+            };
             cur1.requestCount += 1;
             cur1.totalTokens += total;
             byChatbotMap.set(cb, cur1);
 
             const pv = m.provider || 'UNKNOWN';
-            const cur2 = byProviderMap.get(pv) || { provider: pv, requestCount: 0, totalTokens: 0 };
+            const cur2 = byProviderMap.get(pv) || {
+                provider: pv,
+                requestCount: 0,
+                totalTokens: 0,
+            };
             cur2.requestCount += 1;
             cur2.totalTokens += total;
             byProviderMap.set(pv, cur2);
 
             const day = taipeiDateString(m.timestamp);
-            const cur3 = byDayMap.get(day) || { date: day, requestCount: 0, totalTokens: 0 };
+            const cur3 = byDayMap.get(day) || {
+                date: day,
+                requestCount: 0,
+                totalTokens: 0,
+            };
             cur3.requestCount += 1;
             cur3.totalTokens += total;
             byDayMap.set(day, cur3);
@@ -238,7 +213,13 @@ export const llmStats = async (req, res, next) => {
         for (let i = 0; i < days; i++) {
             const d = new Date(from.getTime() + i * 24 * 3600_000);
             const key = taipeiDateString(d);
-            byDay.push(byDayMap.get(key) || { date: key, requestCount: 0, totalTokens: 0 });
+            byDay.push(
+                byDayMap.get(key) || {
+                    date: key,
+                    requestCount: 0,
+                    totalTokens: 0,
+                }
+            );
         }
 
         // Weekly active time per user: based on this Taipei-week's messages
@@ -253,7 +234,8 @@ export const llmStats = async (req, res, next) => {
         const userDayRange = new Map();
         for (const m of weekMessages) {
             const dayKey = taipeiDateString(m.timestamp);
-            if (!userDayRange.has(m.userId)) userDayRange.set(m.userId, new Map());
+            if (!userDayRange.has(m.userId))
+                userDayRange.set(m.userId, new Map());
             const dayMap = userDayRange.get(m.userId);
             const cur = dayMap.get(dayKey);
             const ts = m.timestamp.getTime();
@@ -396,8 +378,14 @@ export const getUserDailyQuestions = async (req, res, next) => {
     try {
         const from = parseIsoDate(req.query.from);
         const to = parseIsoDate(req.query.to, { endOfDay: true });
-        if (from === undefined || to === undefined || (from && to && from > to)) {
-            return res.status(400).json({ message: 'Invalid ISO-8601 date range' });
+        if (
+            from === undefined ||
+            to === undefined ||
+            (from && to && from > to)
+        ) {
+            return res
+                .status(400)
+                .json({ message: 'Invalid ISO-8601 date range' });
         }
         const page = Math.max(1, parseInt(req.query.page, 10) || 1);
         const pageSize = Math.min(
@@ -405,6 +393,7 @@ export const getUserDailyQuestions = async (req, res, next) => {
             Math.max(1, parseInt(req.query.pageSize, 10) || DEFAULT_PAGE_SIZE)
         );
         const result = await listDailyQuestionsService({
+            callerScope: req.callerScope,
             userId: req.params.userId,
             from,
             to,
@@ -432,10 +421,17 @@ export const getUserScaleSessions = async (req, res, next) => {
     try {
         const from = parseIsoDate(req.query.from);
         const to = parseIsoDate(req.query.to, { endOfDay: true });
-        if (from === undefined || to === undefined || (from && to && from > to)) {
-            return res.status(400).json({ message: 'Invalid ISO-8601 date range' });
+        if (
+            from === undefined ||
+            to === undefined ||
+            (from && to && from > to)
+        ) {
+            return res
+                .status(400)
+                .json({ message: 'Invalid ISO-8601 date range' });
         }
         const result = await listScaleSessionsService({
+            callerScope: req.callerScope,
             userId: req.params.userId,
             scaleCode: req.query.scaleCode,
             from,
@@ -472,6 +468,7 @@ export const exportUserMetrics = async (req, res, next) => {
 
         const userId = req.params.userId;
         const workbook = await buildMetricsWorkbook({
+            callerScope: req.callerScope,
             userIds: [userId],
             ...range,
             includeUserId: false,
@@ -522,6 +519,7 @@ export const exportMetricsBatch = async (req, res, next) => {
 
         const uniqueUserIds = [...new Set(userIds)];
         const workbook = await buildMetricsWorkbook({
+            callerScope: req.callerScope,
             userIds: uniqueUserIds,
             ...range,
             includeUserId: true,
@@ -542,7 +540,10 @@ export const exportMetricsBatch = async (req, res, next) => {
 
 export const exportSessionTranscript = async (req, res, next) => {
     try {
-        const session = await loadSessionForExport(req.params.sessionId);
+        const session = await loadSessionForExport({
+            callerScope: req.callerScope,
+            sessionId: req.params.sessionId,
+        });
         if (!session)
             return res.status(404).json({ message: 'Session not found' });
 
@@ -588,6 +589,7 @@ export const exportSessionsBatch = async (req, res, next) => {
 
         const uniqueSessionIds = [...new Set(sessionIds)];
         const archive = await buildSessionsArchive({
+            callerScope: req.callerScope,
             userId,
             sessionIds: uniqueSessionIds,
         });
@@ -613,7 +615,9 @@ export const exportSessionsBatch = async (req, res, next) => {
 // ─── GET /api/admin/scales ────────────────────────────────────────────────────
 export const listScales = async (req, res, next) => {
     try {
-        return res.json({ scales: await listScalesService() });
+        return res.json({
+            scales: await listScalesService({ callerScope: req.callerScope }),
+        });
     } catch (err) {
         next(err);
     }

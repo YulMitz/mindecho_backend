@@ -5,6 +5,11 @@ import {
     listScaleSessions,
     listSessionsForExport,
 } from './adminMetricsService.js';
+import {
+    isPractitionerScope,
+    requireCallerScope,
+    requireDeveloperScope,
+} from './callerScope.js';
 
 export const MAX_USERS_PER_WORKBOOK = 25;
 export const MAX_SESSIONS_PER_ARCHIVE = 50;
@@ -13,10 +18,14 @@ const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
 const EXCEL_DATE_FORMAT = 'yyyy-mm-dd hh:mm:ss';
 
 export class UnknownUserIdsError extends Error {
-    constructor(userIds) {
-        super(`Unknown userIds: ${userIds.join(', ')}`);
+    constructor(userIds, { concealIds = false } = {}) {
+        super(
+            concealIds
+                ? 'One or more users were not found'
+                : `Unknown userIds: ${userIds.join(', ')}`
+        );
         this.name = 'UnknownUserIdsError';
-        this.userIds = userIds;
+        if (!concealIds) this.userIds = userIds;
     }
 }
 
@@ -61,22 +70,31 @@ function configureWorksheet(worksheet, columns) {
 }
 
 export async function buildMetricsWorkbook({
+    callerScope,
     userIds,
     from,
     to,
     includeUserId,
 }) {
+    requireCallerScope(callerScope);
+    const practitioner = isPractitionerScope(callerScope);
     const data = [];
     const unknownUserIds = [];
 
     for (const userId of userIds) {
-        const daily = await listDailyQuestions({ userId, from, to });
+        const daily = await listDailyQuestions({
+            callerScope,
+            userId,
+            from,
+            to,
+        });
         if (!daily) {
             unknownUserIds.push(userId);
             continue;
         }
 
         const questionnaires = await listScaleSessions({
+            callerScope,
             userId,
             from,
             to,
@@ -88,23 +106,33 @@ export async function buildMetricsWorkbook({
         }
 
         data.push({
-            userId,
+            subjectIdentifier: daily.user.pseudonym || userId,
             dailyRecords: daily.records,
             questionnaireRecords: questionnaires.records,
         });
     }
 
-    if (unknownUserIds.length) throw new UnknownUserIdsError(unknownUserIds);
+    if (unknownUserIds.length) {
+        throw new UnknownUserIdsError(unknownUserIds, {
+            concealIds: practitioner,
+        });
+    }
 
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'Mind Echo Admin';
+    workbook.creator = 'Mind Echo Backoffice';
     workbook.created = new Date();
 
     const dailySheet = workbook.addWorksheet('Daily Self-Reports');
     configureWorksheet(dailySheet, [
         { header: 'Timestamp (Asia/Taipei)', key: 'timestamp', width: 24 },
-        ...(includeUserId
-            ? [{ header: 'User ID', key: 'userId', width: 24 }]
+        ...(includeUserId || practitioner
+            ? [
+                  {
+                      header: practitioner ? 'Pseudonym' : 'User ID',
+                      key: 'subjectIdentifier',
+                      width: 24,
+                  },
+              ]
             : []),
         { header: 'Physical', key: 'physical', width: 12 },
         { header: 'Mental', key: 'mental', width: 12 },
@@ -116,8 +144,14 @@ export async function buildMetricsWorkbook({
     const questionnaireSheet = workbook.addWorksheet('Questionnaires');
     configureWorksheet(questionnaireSheet, [
         { header: 'Timestamp (Asia/Taipei)', key: 'timestamp', width: 24 },
-        ...(includeUserId
-            ? [{ header: 'User ID', key: 'userId', width: 24 }]
+        ...(includeUserId || practitioner
+            ? [
+                  {
+                      header: practitioner ? 'Pseudonym' : 'User ID',
+                      key: 'subjectIdentifier',
+                      width: 24,
+                  },
+              ]
             : []),
         { header: 'Instrument Code', key: 'scaleCode', width: 20 },
         { header: 'Instrument Name', key: 'scaleName', width: 28 },
@@ -126,14 +160,14 @@ export async function buildMetricsWorkbook({
     ]);
 
     const dailyRows = data
-        .flatMap(({ userId, dailyRecords }) =>
-            dailyRecords.map((record) => ({ userId, record }))
+        .flatMap(({ subjectIdentifier, dailyRecords }) =>
+            dailyRecords.map((record) => ({ subjectIdentifier, record }))
         )
         .sort((left, right) => left.record.entryDate - right.record.entryDate);
-    for (const { userId, record } of dailyRows) {
+    for (const { subjectIdentifier, record } of dailyRows) {
         dailySheet.addRow({
             timestamp: taipeiExcelDate(record.entryDate),
-            ...(includeUserId && { userId }),
+            ...((includeUserId || practitioner) && { subjectIdentifier }),
             physical: record.physical,
             mental: record.mental,
             emotion: record.emotion,
@@ -143,14 +177,17 @@ export async function buildMetricsWorkbook({
     }
 
     const questionnaireRows = data
-        .flatMap(({ userId, questionnaireRecords }) =>
-            questionnaireRecords.map((record) => ({ userId, record }))
+        .flatMap(({ subjectIdentifier, questionnaireRecords }) =>
+            questionnaireRecords.map((record) => ({
+                subjectIdentifier,
+                record,
+            }))
         )
         .sort((left, right) => left.record.createdAt - right.record.createdAt);
-    for (const { userId, record } of questionnaireRows) {
+    for (const { subjectIdentifier, record } of questionnaireRows) {
         questionnaireSheet.addRow({
             timestamp: taipeiExcelDate(record.createdAt),
-            ...(includeUserId && { userId }),
+            ...((includeUserId || practitioner) && { subjectIdentifier }),
             scaleCode: record.scaleCode,
             scaleName: record.scaleName,
             totalScore: record.totalScore,
@@ -166,8 +203,12 @@ export async function buildMetricsWorkbook({
     return workbook;
 }
 
-export async function loadSessionForExport(sessionId) {
-    const sessions = await listSessionsForExport({ sessionIds: [sessionId] });
+export async function loadSessionForExport({ callerScope, sessionId }) {
+    requireDeveloperScope(callerScope);
+    const sessions = await listSessionsForExport({
+        callerScope,
+        sessionIds: [sessionId],
+    });
     return sessions[0] || null;
 }
 
@@ -198,8 +239,13 @@ export function buildSessionTranscript(session) {
     return `${[...header, '', ...messageBlocks].join('\n\n')}\n`;
 }
 
-export async function buildSessionsArchive({ userId, sessionIds }) {
-    const sessions = await listSessionsForExport({ sessionIds });
+export async function buildSessionsArchive({
+    callerScope,
+    userId,
+    sessionIds,
+}) {
+    requireDeveloperScope(callerScope);
+    const sessions = await listSessionsForExport({ callerScope, sessionIds });
     const byId = new Map(
         sessions.map((session) => [session.sessionId, session])
     );

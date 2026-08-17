@@ -1,5 +1,5 @@
 import { PrismaClient } from '../../prisma-client/index.js';
-import bcrypt from "bcryptjs";
+import bcrypt from 'bcryptjs';
 
 const prisma = new PrismaClient();
 
@@ -9,16 +9,20 @@ export class UserService {
     static async createUser(userData) {
         const { password, emergencyContacts, ...otherData } = userData;
         const hashedPassword = await bcrypt.hash(password, 12);
-        
+
         return await prisma.user.create({
-            data: { // data determines what to insert/update the into database
+            data: {
+                // data determines what to insert/update the into database
                 ...otherData,
                 password: hashedPassword,
-                emergencyContacts: Array.isArray(emergencyContacts) && emergencyContacts.length > 0
-                    ? { create: emergencyContacts }
-                    : undefined,
+                emergencyContacts:
+                    Array.isArray(emergencyContacts) &&
+                    emergencyContacts.length > 0
+                        ? { create: emergencyContacts }
+                        : undefined,
             },
-            select: { // selection determines what to return from the database
+            select: {
+                // selection determines what to return from the database
                 id: true,
                 userId: true,
                 email: true,
@@ -47,7 +51,7 @@ export class UserService {
                 createdAt: true,
                 updatedAt: true,
                 // Exclude password from selections
-            }
+            },
         });
     }
 
@@ -63,7 +67,8 @@ export class UserService {
     static async findByUserId(userId) {
         return await prisma.user.findUnique({
             where: { userId },
-            select: { // selection determines what to return from the database
+            select: {
+                // selection determines what to return from the database
                 id: true,
                 userId: true,
                 email: true,
@@ -91,7 +96,7 @@ export class UserService {
                 },
                 createdAt: true,
                 updatedAt: true,
-            }
+            },
         });
     }
 
@@ -99,7 +104,8 @@ export class UserService {
     static async findById(id) {
         return await prisma.user.findUnique({
             where: { id },
-            select: { // selection determines what to return from the database
+            select: {
+                // selection determines what to return from the database
                 id: true,
                 userId: true,
                 email: true,
@@ -111,6 +117,7 @@ export class UserService {
                 educationLevel: true,
                 dataAnalysisConsent: true,
                 isActive: true,
+                role: true,
                 lastLoginAt: true,
                 preferences: true,
                 emergencyContacts: {
@@ -127,7 +134,7 @@ export class UserService {
                 },
                 createdAt: true,
                 updatedAt: true,
-            }
+            },
         });
     }
 
@@ -138,9 +145,9 @@ export class UserService {
 
     // Update user
     static async updateUser(id, updateData) {
-        const { password, ...otherData} = updateData;
-        
-        const data = { ...otherData }
+        const { password, ...otherData } = updateData;
+
+        const data = { ...otherData };
         if (password) {
             data.password = await bcrypt.hash(password, 12);
         }
@@ -175,7 +182,7 @@ export class UserService {
                     },
                 },
                 updatedAt: true,
-            }
+            },
         });
     }
 
@@ -209,7 +216,7 @@ export class UserService {
     // Delete user
     static async deleteUser(id) {
         return await prisma.user.delete({
-            where: { id }
+            where: { id },
         });
     }
 }

@@ -15,6 +15,7 @@ import diaryRoute from './routes/diary.js';
 import reasonRoute from './routes/reason.js';
 import healthRoute from './routes/health.js';
 import adminRoute from './routes/admin.js';
+import staffAuthRoute from './routes/staffAuth.js';
 // import analysisRoute from './routes/analysis.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import path from 'path';
@@ -69,6 +70,7 @@ app.use(express.urlencoded({ extended: true }));
 
 // Routes
 app.use('/api/auth', authRoute);
+app.use('/api/staff-auth', staffAuthRoute);
 app.use('/api/user', userRoute);
 app.use('/api/main', mainRoute);
 app.use('/api/chat', chatRoute);
@@ -80,7 +82,7 @@ app.use('/api/admin', adminRoute);
 
 // Test api
 app.get('/api/alive', (req, res) => {
-    console.log("alive")
+    console.log('alive');
     res.json({ message: `Server is alive in ${process.env.NODE_ENV} mode.` });
 });
 

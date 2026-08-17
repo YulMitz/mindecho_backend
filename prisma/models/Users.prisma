@@ -1,129 +1,137 @@
+enum UserRole {
+  USER
+  DEV
+}
 
 model User {
-    id              String   @id @default(cuid())
-    userId          String   @unique
-    email           String   @unique
-    password        String
-    name            String
-    nickname        String?
-    avatar          String?
-    gender             String @default("unknown")
-    educationLevel     Int    @default(0) @map("education_level")
-    dateOfBirth     DateTime @map("date_of_birth")
-    dataAnalysisConsent Boolean @default(false) @map("data_analysis_consent")
-    isActive        Boolean  @default(true) @map("is_active")
-    lastLoginAt     DateTime? @map("last_login_at")
-    lastDiaryAnalysisAt DateTime? @map("last_diary_analysis_at")
+  id                  String    @id @default(cuid())
+  userId              String    @unique
+  email               String    @unique
+  password            String
+  name                String
+  nickname            String?
+  avatar              String?
+  gender              String    @default("unknown")
+  educationLevel      Int       @default(0) @map("education_level")
+  dateOfBirth         DateTime  @map("date_of_birth")
+  dataAnalysisConsent Boolean   @default(false) @map("data_analysis_consent")
+  isActive            Boolean   @default(true) @map("is_active")
+  role                UserRole  @default(USER)
+  organizationId      String?   @map("organization_id")
+  lastLoginAt         DateTime? @map("last_login_at")
+  lastDiaryAnalysisAt DateTime? @map("last_diary_analysis_at")
 
-    createdAt       DateTime @default(now()) @map("created_at")
-    updatedAt       DateTime @updatedAt @map("updated_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
-    preferences UserPreferences?
-    dailyQuestions DailyQuestion[]
-    scaleSessions ScaleSession[]
-    mostImportantReasons Reason[]
-    emergencyContacts EmergencyContact[]
-    diaryAnalyses DiaryAnalysis[]
+  preferences          UserPreferences?
+  dailyQuestions       DailyQuestion[]
+  scaleSessions        ScaleSession[]
+  mostImportantReasons Reason[]
+  emergencyContacts    EmergencyContact[]
+  diaryAnalyses        DiaryAnalysis[]
+  organization         Organization?      @relation(fields: [organizationId], references: [id], onDelete: SetNull)
 
-    @@map("users")
+  @@index([organizationId])
+  @@map("users")
 }
 
 model EmergencyContact {
-    id          String   @id @default(cuid())
-    userId      String   @map("user_id")
-    user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-    name        String
-    relation    String
-    contactInfo String   @map("contact_info")
-    sortOrder   Int      @map("sort_order")
-    createdAt   DateTime @default(now()) @map("created_at")
-    updatedAt   DateTime @updatedAt @map("updated_at")
+  id          String   @id @default(cuid())
+  userId      String   @map("user_id")
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  relation    String
+  contactInfo String   @map("contact_info")
+  sortOrder   Int      @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
 
-    @@unique([userId, sortOrder], name: "emergency_contacts_user_id_sort_order_key")
-    @@map("emergency_contacts")
+  @@unique([userId, sortOrder], name: "emergency_contacts_user_id_sort_order_key")
+  @@map("emergency_contacts")
 }
 
 model UserPreferences {
-    id          String @id @default(cuid())
-    userId      String @unique
-    user        User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-    // Notification preferences
-    notificationDaily       Boolean @default(false) @map("notification_daily")
-    notificationWeekly      Boolean @default(false) @map("notification_weekly")
+  // Notification preferences
+  notificationDaily  Boolean @default(false) @map("notification_daily")
+  notificationWeekly Boolean @default(false) @map("notification_weekly")
 
-    // Privacy preferences
-    privacyDataSharing      Boolean @default(false) @map("privacy_data_sharing")
+  // Privacy preferences
+  privacyDataSharing Boolean @default(false) @map("privacy_data_sharing")
 
-    @@map("user_preferences")
+  @@map("user_preferences")
 }
 
 model DailyQuestion {
-    id          String   @id @default(cuid())
-    userId      String
-    user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-    entryDate   DateTime @default(now()) @map("entry_date")
-    physical    Int      @map("physical")
-    mental      Int      @map("mental")
-    emotion     Int      @map("emotion")
-    sleep       Int      @map("sleep")
-    diet        Int      @map("diet")
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  entryDate DateTime @default(now()) @map("entry_date")
+  physical  Int      @map("physical")
+  mental    Int      @map("mental")
+  emotion   Int      @map("emotion")
+  sleep     Int      @map("sleep")
+  diet      Int      @map("diet")
 
-    @@unique([userId, entryDate], name: "daily_questions_user_entry_date_key")
-    @@map("daily_questions")
+  @@unique([userId, entryDate], name: "daily_questions_user_entry_date_key")
+  @@map("daily_questions")
 }
 
 model Scale {
-    id          String   @id @default(cuid())
-    code        String   @unique
-    name        String
-    description String?
-    isActive    Boolean  @default(true) @map("is_active")
-    createdAt   DateTime @default(now()) @map("created_at")
-    updatedAt   DateTime @updatedAt @map("updated_at")
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  description String?
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
 
-    questions   ScaleQuestion[]
-    sessions    ScaleSession[]
+  questions ScaleQuestion[]
+  sessions  ScaleSession[]
 
-    @@map("scales")
+  @@map("scales")
 }
 
 model ScaleQuestion {
-    id        String @id @default(cuid())
-    scaleId   String @map("scale_id")
-    scale     Scale  @relation(fields: [scaleId], references: [id], onDelete: Cascade)
-    order     Int
-    text      String
-    isReverse Boolean @default(false) @map("is_reverse")
+  id        String  @id @default(cuid())
+  scaleId   String  @map("scale_id")
+  scale     Scale   @relation(fields: [scaleId], references: [id], onDelete: Cascade)
+  order     Int
+  text      String
+  isReverse Boolean @default(false) @map("is_reverse")
 
-    answers   ScaleAnswer[]
+  answers ScaleAnswer[]
 
-    @@unique([scaleId, order], name: "scale_questions_scale_id_order_key")
-    @@map("scale_questions")
+  @@unique([scaleId, order], name: "scale_questions_scale_id_order_key")
+  @@map("scale_questions")
 }
 
 model ScaleSession {
-    id         String   @id @default(cuid())
-    userId     String   @map("user_id")
-    user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-    scaleId    String   @map("scale_id")
-    scale      Scale    @relation(fields: [scaleId], references: [id], onDelete: Cascade)
-    totalScore Int?     @map("total_score")
-    createdAt  DateTime @default(now()) @map("created_at")
+  id         String   @id @default(cuid())
+  userId     String   @map("user_id")
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scaleId    String   @map("scale_id")
+  scale      Scale    @relation(fields: [scaleId], references: [id], onDelete: Cascade)
+  totalScore Int?     @map("total_score")
+  createdAt  DateTime @default(now()) @map("created_at")
 
-    answers    ScaleAnswer[]
+  answers ScaleAnswer[]
 
-    @@map("scale_sessions")
+  @@map("scale_sessions")
 }
 
 model ScaleAnswer {
-    id         String         @id @default(cuid())
-    sessionId  String         @map("session_id")
-    session    ScaleSession   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-    questionId String         @map("question_id")
-    question   ScaleQuestion  @relation(fields: [questionId], references: [id], onDelete: Cascade)
-    value      Int
+  id         String        @id @default(cuid())
+  sessionId  String        @map("session_id")
+  session    ScaleSession  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  questionId String        @map("question_id")
+  question   ScaleQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  value      Int
 
-    @@unique([sessionId, questionId], name: "scale_answers_session_id_question_id_key")
-    @@map("scale_answers")
+  @@unique([sessionId, questionId], name: "scale_answers_session_id_question_id_key")
+  @@map("scale_answers")
 }

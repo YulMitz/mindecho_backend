@@ -1,17 +1,104 @@
 import prisma from '../config/database.js';
+import {
+    isPractitionerScope,
+    requireCallerScope,
+    requireDeveloperScope,
+} from './callerScope.js';
+import { deidentifyUser } from './deidentify.js';
 
 const USER_SELECT = {
     id: true,
     userId: true,
     name: true,
     email: true,
+    organizationId: true,
 };
 
-export async function listDailyQuestions({ userId, from, to, page, pageSize }) {
-    const user = await prisma.user.findUnique({
-        where: { userId },
-        select: USER_SELECT,
+const findScopedUser = async (userId, callerScope) =>
+    isPractitionerScope(callerScope)
+        ? prisma.user.findFirst({
+              where: { userId, organizationId: callerScope.organizationId },
+              select: USER_SELECT,
+          })
+        : prisma.user.findUnique({ where: { userId }, select: USER_SELECT });
+
+export async function listUsers({ callerScope } = {}) {
+    requireCallerScope(callerScope);
+    const practitioner = isPractitionerScope(callerScope);
+    const users = await prisma.user.findMany({
+        ...(practitioner && {
+            where: { organizationId: callerScope.organizationId },
+        }),
+        orderBy: { createdAt: 'desc' },
+        select: {
+            id: true,
+            userId: true,
+            email: true,
+            name: true,
+            ...(practitioner && {
+                nickname: true,
+                avatar: true,
+                dateOfBirth: true,
+                organizationId: true,
+            }),
+            isActive: true,
+            lastLoginAt: true,
+            createdAt: true,
+            dataAnalysisConsent: true,
+        },
     });
+
+    if (practitioner) {
+        return users.map((user) => deidentifyUser(user, callerScope));
+    }
+
+    const userHandles = users.map((user) => user.userId).filter(Boolean);
+    const [messageGroups, sessionGroups, lastMessageGroups] = await Promise.all(
+        [
+            prisma.message.groupBy({
+                by: ['userId'],
+                where: { userId: { in: userHandles } },
+                _count: { _all: true },
+            }),
+            prisma.chatSession.groupBy({
+                by: ['userId'],
+                where: { userId: { in: userHandles } },
+                _count: { _all: true },
+            }),
+            prisma.message.groupBy({
+                by: ['userId'],
+                where: { userId: { in: userHandles } },
+                _max: { timestamp: true },
+            }),
+        ]
+    );
+    const messageCount = new Map(
+        messageGroups.map((group) => [group.userId, group._count._all])
+    );
+    const sessionCount = new Map(
+        sessionGroups.map((group) => [group.userId, group._count._all])
+    );
+    const lastMessage = new Map(
+        lastMessageGroups.map((group) => [group.userId, group._max.timestamp])
+    );
+    return users.map((user) => ({
+        ...user,
+        messageCount: messageCount.get(user.userId) ?? 0,
+        sessionCount: sessionCount.get(user.userId) ?? 0,
+        lastMessageAt: lastMessage.get(user.userId) ?? null,
+    }));
+}
+
+export async function listDailyQuestions({
+    callerScope,
+    userId,
+    from,
+    to,
+    page,
+    pageSize,
+}) {
+    requireCallerScope(callerScope);
+    const user = await findScopedUser(userId, callerScope);
     if (!user) return null;
 
     const where = { userId: user.id };
@@ -45,20 +132,19 @@ export async function listDailyQuestions({ userId, from, to, page, pageSize }) {
         }),
     ]);
 
-    return { user, records, total };
+    return { user: deidentifyUser(user, callerScope), records, total };
 }
 
 export async function listScaleSessions({
+    callerScope,
     userId,
     scaleCode,
     from,
     to,
     includeAnswers,
 }) {
-    const user = await prisma.user.findUnique({
-        where: { userId },
-        select: USER_SELECT,
-    });
+    requireCallerScope(callerScope);
+    const user = await findScopedUser(userId, callerScope);
     if (!user) return null;
 
     const scale = scaleCode
@@ -67,7 +153,9 @@ export async function listScaleSessions({
               select: { id: true },
           })
         : null;
-    if (scaleCode && !scale) return { user, unknownScale: true };
+    if (scaleCode && !scale) {
+        return { user: deidentifyUser(user, callerScope), unknownScale: true };
+    }
 
     const sessions = await prisma.scaleSession.findMany({
         where: {
@@ -105,7 +193,7 @@ export async function listScaleSessions({
     });
 
     return {
-        user,
+        user: deidentifyUser(user, callerScope),
         records: sessions.map(({ scale, answers, ...session }) => {
             const record = {
                 ...session,
@@ -123,7 +211,8 @@ export async function listScaleSessions({
     };
 }
 
-export async function listScales() {
+export async function listScales({ callerScope } = {}) {
+    requireCallerScope(callerScope);
     const scales = await prisma.scale.findMany({
         orderBy: { code: 'asc' },
         select: {
@@ -141,7 +230,8 @@ export async function listScales() {
     }));
 }
 
-export async function listSessionsForExport({ sessionIds }) {
+export async function listSessionsForExport({ callerScope, sessionIds }) {
+    requireDeveloperScope(callerScope);
     return prisma.chatSession.findMany({
         where: { sessionId: { in: sessionIds } },
         select: {

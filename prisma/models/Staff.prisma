@@ -1,0 +1,34 @@
+enum StaffRole {
+  PRACTITIONER
+}
+
+model StaffAccount {
+  id             String              @id @default(cuid())
+  email          String              @unique
+  password       String
+  name           String
+  jobTitle       String              @map("job_title")
+  role           StaffRole           @default(PRACTITIONER)
+  isActive       Boolean             @default(true) @map("is_active")
+  organizationId String              @map("organization_id")
+  organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  refreshTokens  StaffRefreshToken[]
+  createdAt      DateTime            @default(now()) @map("created_at")
+  updatedAt      DateTime            @updatedAt @map("updated_at")
+
+  @@index([organizationId])
+  @@map("staff_accounts")
+}
+
+model StaffRefreshToken {
+  id             String       @id @default(cuid())
+  staffAccountId String       @map("staff_account_id")
+  tokenHash      String       @unique @map("token_hash")
+  expiresAt      DateTime     @map("expires_at")
+  revokedAt      DateTime?    @map("revoked_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  staffAccount   StaffAccount @relation(fields: [staffAccountId], references: [id], onDelete: Cascade)
+
+  @@index([staffAccountId, expiresAt])
+  @@map("staff_refresh_tokens")
+}

@@ -4,11 +4,12 @@ import { UserService } from '../services/userService.js';
 import prisma from '../config/database.js';
 
 const generateToken = (id) => {
-    return jwt.sign({ id: id }, process.env.JWT_SECRET, {
-        expiresIn: process.env.JWT_EXPIRE,
-    });
+    return jwt.sign(
+        { id, accountClass: 'user', tokenType: 'access' },
+        process.env.JWT_SECRET,
+        { expiresIn: process.env.JWT_EXPIRE }
+    );
 };
-
 
 export const register = async (req, res) => {
     try {
@@ -77,7 +78,7 @@ export const register = async (req, res) => {
 
         res.status(201).json({
             message: 'User registered successfully',
-            user
+            user,
         });
     } catch (error) {
         res.status(400).json({ message: error.message });
@@ -91,13 +92,20 @@ export const login = async (req, res) => {
         // Find user and include password
         const user = await UserService.findByEmail(email);
         if (!user) {
-            return res.status(401).json({ message: 'Invalid credentials, user does not exists.' });
+            return res.status(401).json({
+                message: 'Invalid credentials, user does not exists.',
+            });
         }
 
         // Check password
-        const isMatch = await UserService.comparePassword(password, user.password);
+        const isMatch = await UserService.comparePassword(
+            password,
+            user.password
+        );
         if (!isMatch) {
-            return res.status(401).json({ message: 'Invalid credentials, Wrong password!' });
+            return res
+                .status(401)
+                .json({ message: 'Invalid credentials, Wrong password!' });
         }
 
         // Update last login timestamp

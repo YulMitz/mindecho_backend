@@ -31,6 +31,7 @@ const adminUser = {
     userId: 'admin-user',
     email: 'admin@example.com',
     isActive: true,
+    role: 'DEV',
 };
 const targetUser = {
     id: 'target-pk',
@@ -54,7 +55,10 @@ const executeRequest = async (options) => {
 };
 
 const authHeaders = () => ({
-    Authorization: `Bearer ${jwt.sign({ id: adminUser.id }, process.env.JWT_SECRET)}`,
+    Authorization: `Bearer ${jwt.sign(
+        { id: adminUser.id, accountClass: 'user', tokenType: 'access' },
+        process.env.JWT_SECRET
+    )}`,
 });
 
 beforeEach(() => {

@@ -1,0 +1,235 @@
+VERIFICATION REPORT — admin-roles-and-orgs (branch feat/admin-roles-and-orgs)
+Tester run, worktree /home/mindecho_backend/.worktrees/t_15e17046
+
+VERDICT: APPROVE
+
+===============================================================================
+1. SCENARIO-BY-SCENARIO STATUS
+===============================================================================
+
+organization-tenancy/spec.md
+  1. An organization is recorded — PASS. prisma/models/Organization.prisma:1-13
+     (id, name, type, unique code, isActive); migration.sql:7-16 + unique index.
+  2. A user belongs to an organization — PASS. Users.prisma:16 organizationId
+     String? optional; migration adds a nullable column. I created a user with a
+     null organization live and it persisted.
+  3. An inactive organization is not usable — PASS (executed). Staff login on an
+     inactive org returned 401 (staffAuthController.js:54-61).
+  4. Practitioner lists users — PASS (executed). GET /api/admin/users as staff of
+     org A returned exactly 1 user; org B's userId/email and the org-less user
+     were absent from the raw body.
+  5. Practitioner requests a specific out-of-scope user — PASS (executed, byte
+     compare — see §3).
+  6. Practitioner requests a user with no organization — PASS (executed, same
+     byte compare).
+  7. Scoping enforced in the shared data layer — PASS. adminMetricsService.js:17-23
+     findScopedUser is the single lookup; every controller path goes through it
+     (see §4).
+  8. A caller scope is always required — PASS (executed, see §5).
+  9. Developer access is unrestricted — PASS (executed). DEV-role token still sees
+     org A and org B emails in /api/admin/users.
+ 10. Practitioner batch containing an out-of-scope subject — PASS (executed).
+     POST /export/metrics.xlsx with [orgA-user, orgB-user] → 400, no partial
+     workbook, no content-disposition header.
+ 11. Rejection does not leak membership — PASS (executed). Mixed-batch body is
+     byte-identical to the body for [orgA-user, nonexistent-id]:
+     {"message":"One or more users were not found"}; adminExportService.js:20-30
+     conceals ids for practitioner scope.
+
+staff-authentication/spec.md
+  1. A practitioner account is recorded — PASS. Staff.prisma:5-19 (id, email,
+     password, name, jobTitle, isActive, required organizationId).
+  2. Practitioner credentials do not authenticate as a user — PASS (executed):
+     POST /api/auth/login with staff credentials → 401.
+  3. User credentials do not authenticate as a practitioner — PASS (executed):
+     POST /api/staff-auth/login with user credentials → 401.
+  4. A practitioner must belong to an organization — PASS (executed): staffAccount
+     create without organizationId rejected by Prisma/NOT NULL.
+  5. Practitioner logs in — PASS (executed). Access token exp-iat = 3600s,
+     refresh = 30d, separate token.
+  6. Access token expires — PASS (executed): hand-forged expired staff access
+     token → 401.
+  7. Refresh token is exchanged — PASS (executed): 200 with a new accessToken.
+  8. Refresh refused for deactivated account/organization — PASS (executed): both
+     → 401; also an expired stored token → 401.
+  9. Refresh token revoked on logout — PASS (executed): logout 204, subsequent
+     refresh 401. Only the SHA-256 hash is stored (staffAuthController.js:11-12,75-81).
+ 10. Refresh token not accepted as an access token — PASS (executed): 401 on
+     /api/admin/users, and unit test also covers it.
+ 11. Ordinary user sessions unchanged — PASS. JWT_EXPIRE untouched
+     (authController.js:6-12); only accountClass/tokenType claims added. Existing
+     auth integration suite green (8/8).
+ 12. Staff token on a user endpoint — PASS (executed): GET /api/user/profile → 401
+     (auth.js:16-18).
+ 13. User token on a staff endpoint — PASS (executed): ordinary USER-role token on
+     /api/admin/users → 403 (not developer); staff-only class separation holds.
+ 14. Token without a class marker — PASS: unit test adminRouteAccess.test.js:278-297
+     re-run green.
+ 15. Staff authentication populates its own request property — PASS by reading
+     authenticateStaff.js:26-30 — it sets req.staff and req.callerScope only, and
+     never assigns req.user anywhere in the file.
+ 16. Practitioner address in the developer allowlist grants nothing — PASS
+     (executed live): with ADMIN_USERNAMES set to the practitioner's own address,
+     GET /api/admin/llm-stats → 403. requireDev.js:18-20 returns 403 on absent
+     req.user before any address comparison; the unit test additionally asserts
+     UserService.findById and prisma.user.count were never called.
+ 17. Guard naming unified — PASS. grep across src/ and tests/ finds zero
+     requireAdmin / isAdmin / req.admin / adminOnly identifiers; the only
+     remaining "admin" strings are the URL namespace, file names of the admin
+     controller/route, and ADMIN_USERNAMES (env allowlist, intentionally kept).
+ 18. Account carries a developer role — PASS (executed): role='DEV' user reached
+     developer-only data.
+ 19. Account without developer role → 403 — PASS (executed).
+ 20. Bootstrap escape hatch — PASS. requireDev.js:23-35 only consults the env
+     allowlist when prisma.user.count({role:'DEV'}) === 0 and logs a warning; the
+     pre-existing admin integration suite (which relies on this path) is green 8/8.
+ 21. A route is developer-only → practitioner 403 — PASS (executed for all four
+     devOnly routes, no file headers emitted).
+ 22. A route omits its access class → developer-only — PASS. admin.js:79-80
+     defaults `access = DEV_ONLY`; I verified the default by inspection and the
+     coverage test by mutation (§6).
+
+practitioner-data-boundary/spec.md
+  1. Identifying fields withheld — PASS (executed). deidentify.js:18-31 strips id,
+     userId, name, email, nickname, avatar, dateOfBirth; asserted against raw
+     response text on every practitioner-permitted route.
+  2. A stable pseudonym is supplied — PASS (executed): subject-<16 hex>, identical
+     across two separate requests through two different endpoints (GET single
+     export and POST batch export).
+  3. Pseudonyms do not leak the identifier — PASS. HMAC-SHA256 over the internal
+     id with a server-only STAFF_PSEUDONYM_SECRET, truncated to 64 bits
+     (deidentify.js:4-12). Not reversible without the secret.
+  4. De-identification applies to files — PASS (executed). I opened both
+     practitioner workbooks with ExcelJS and scanned every cell of every sheet:
+     no name, email, nickname, avatar, '2000-01-01' DOB, internal id, or userId
+     appears; the identifier column is headed "Pseudonym"
+     (adminExportService.js:128-136,147-155). The file path reuses the same
+     listDailyQuestions/listScaleSessions + deidentifyUser chain — no second
+     implementation.
+  5. Developer output unaffected — PASS (executed): developer list still contains
+     emails; C1/C2 developer suites unchanged in assertions and green.
+  6. Practitioner requests chat sessions → 403 — PASS (executed).
+  7. Session transcript → 403, no file — PASS (executed): 403, JSON body,
+     content-disposition undefined, body < 120 bytes.
+  8. Session archive → 403, no bytes — PASS (executed), same assertions.
+  9. Chat content does not surface indirectly — PASS (executed). Practitioner-
+     permitted routes (/users, daily-questions, scale-sessions, both exports,
+     /scales) were scanned; none select title, content, or message-derived fields.
+     adminMetricsService.js practitioner selects contain no chat columns, and
+     listSessionsForExport (the only message-reading query) requires developer
+     scope at adminMetricsService.js:234.
+ 10. Practitioner reads daily self-reports — PASS (executed, de-identified).
+ 11. Practitioner reads questionnaire results — PASS (executed, de-identified).
+ 12. Practitioner exports measurements — PASS (executed, own org only).
+ 13. Practitioner requests operational data (llm-stats) → 403 — PASS (executed).
+ 14. Every administrative endpoint covered — PASS. adminRouteAccess.test.js:130-239
+     iterates the live router stack, requires a fixture for each registered route,
+     and asserts 403 or scoped+de-identified 200.
+ 15. Cross-organization access exercised directly — PASS, executed by me live
+     against Postgres, not reasoned (§3).
+
+===============================================================================
+2. WHAT I RAN
+===============================================================================
+- git diff main (full, per-file) in the worktree; the branch's work is uncommitted
+  working-tree state there, so `git diff main...feat/admin-roles-and-orgs` is
+  empty — I read the actual working-tree diff and untracked new files instead.
+- npx vitest run (12 focused files): 104/104 pass.
+- docker compose -f docker-compose.test.yml up -d --wait (test env only).
+- npx prisma validate --schema prisma → "The schemas at prisma are valid".
+- npx vitest run --config vitest.integration.config.js → 46 passed, 2 failed;
+  both failures are the pre-existing INITIAL_MAX_ROUNDS=5-vs-20 chat tests on
+  main (src/utils/llm.js:138 is 20 on main too). Unrelated to this change.
+- I wrote and ran tests/integration/tenancyBoundary.integration.test.js (20 tests,
+  all green) building two live organizations, three users, five staff accounts,
+  and a DEV user in the real test database.
+
+===============================================================================
+3. CROSS-TENANT ISOLATION — BYTE COMPARISON (executed)
+===============================================================================
+For /api/admin/users/:userId/daily-questions and .../scale-sessions I issued
+three requests as the org-A practitioner: the org-B user, the org-less user, and
+a nonexistent id. I compared status codes AND raw response bodies with strict
+equality in the test, not by eye: all three are 404 with body
+{"message":"User not found"} — identical bytes. Same comparison for the
+single-subject xlsx export (404, identical body, no content-disposition) and for
+the batch export (400, identical body). No existence or membership signal.
+
+===============================================================================
+4. CHOKE POINT (confirmed)
+===============================================================================
+Every practitioner-reachable controller delegates: listUsers →
+listUsersService (adminController.js:101-110), daily-questions →
+listDailyQuestionsService:395, scale-sessions → listScaleSessionsService:433,
+both exports → buildMetricsWorkbook:470,521, scales → listScalesService:618.
+The controller no longer contains a prisma.user query on any practitioner path;
+the one remaining direct prisma.user.findUnique is in getUserChats:317, which is
+DEV_ONLY (admin.js:29-34) and additionally the whole chat/session read path
+requires developer scope inside the service (adminMetricsService.js:234,
+adminExportService.js:207,247). No controller re-implements scoping or
+de-identification. Route access classes are declared in one table
+(admin.js:21-77) and applied in one loop (admin.js:90-98).
+
+===============================================================================
+5. SCOPE ARGUMENT IS MANDATORY (proved by calling)
+===============================================================================
+Called with no callerScope and asserted the rejection:
+  listUsers, listDailyQuestions, listScaleSessions, listScales,
+  listSessionsForExport, buildMetricsWorkbook, loadSessionForExport,
+  buildSessionsArchive → all throw TypeError "callerScope is required".
+Called with a valid practitioner scope:
+  listSessionsForExport, buildSessionsArchive → throw "developer caller scope is
+  required". Nothing defaults to unrestricted.
+
+===============================================================================
+6. ROUTE COVERAGE TEST IS REAL (mutation-proved)
+===============================================================================
+I added a throwaway unclassified route
+  router.get('/unclassified-throwaway', ...)
+directly on the router in src/routes/admin.js, ran tests/adminRouteAccess.test.js,
+and got 2 failed | 8 passed — "expected [ …(11) ] to deeply equal [ …(10) ]" and
+"expected … to have a length of 10 but got 11". The test enumerates
+adminRouter.stack, so a new unclassified route cannot slip through. I then
+restored src/routes/admin.js from the backup; `git diff` shows zero occurrences
+of the throwaway route and the file is back to the coder's version. No production
+file is left modified by me.
+
+===============================================================================
+7. NON-BLOCKING OBSERVATIONS (not findings; no fix card raised)
+===============================================================================
+a) src/middleware/authenticateBackofficeCaller.js:14 routes on jwt.decode
+   (unverified claims). This is safe because each branch then verifies the
+   signature (authenticateStaff.js:13, auth.js:14) and an unknown/absent class
+   falls through to 401. Worth a comment, not a change.
+b) src/services/deidentify.js:6 throws if STAFF_PSEUDONYM_SECRET is unset, which
+   surfaces as a 500 rather than a startup failure. A boot-time assertion would
+   fail louder, but it fails closed today — no data leaks without the secret.
+c) .env.sample does not list STAFF_PSEUDONYM_SECRET / STAFF_ACCESS_TOKEN_EXPIRE;
+   they are documented in docs/ENV.md, which the repo ignores. Deployment ergonomics
+   only.
+
+===============================================================================
+8. WHAT I DID NOT VERIFY, AND WHY
+===============================================================================
+- `npx prisma migrate deploy` against a persistent database: AGENTS.md forbids
+  dev/prod compose and deployment. I validated the migration SQL statically
+  (it is purely CREATE TYPE/TABLE/INDEX plus two ADD COLUMN with a nullable FK
+  and a defaulted enum — additive, no drops, no rewrites of existing rows) and
+  exercised the resulting schema via prisma db push against the ephemeral test DB.
+- Real HTTP over a socket: tests drive app.handle with node-mocks-http, the
+  house pattern for this repo. Middleware ordering and headers are exercised;
+  TLS/proxy behaviour is not.
+- Two chat-initial integration tests fail; they assert INITIAL_MAX_ROUNDS=5 while
+  main already ships 20. Pre-existing on main, out of this change's scope.
+- Admin frontend, staff self-registration, approval workflow, and audit logging:
+  explicitly out of scope per the coder's handoff and the change spec.
+
+===============================================================================
+9. TEST FILES I ADDED (within my scope)
+===============================================================================
+tests/integration/tenancyBoundary.integration.test.js — 20 live tests covering
+cross-tenant isolation, batch rejection, workbook de-identification and pseudonym
+stability, chat denial, staff auth/refresh/revocation, token-class enforcement in
+both directions, and mandatory caller scope. Prettier-clean. It restores any DEV
+role it grants in afterAll so the bootstrap-fallback admin integration suite
+still sees a zero-DEV database.
