@@ -10,6 +10,7 @@ import {
     requireCallerScope,
     requireDeveloperScope,
 } from './callerScope.js';
+import { AUDIT_ACTIONS, recordAudit } from './auditService.js';
 
 export const MAX_USERS_PER_WORKBOOK = 25;
 export const MAX_SESSIONS_PER_ARCHIVE = 50;
@@ -71,6 +72,7 @@ function configureWorksheet(worksheet, columns) {
 
 export async function buildMetricsWorkbook({
     callerScope,
+    auditContext,
     userIds,
     from,
     to,
@@ -80,6 +82,7 @@ export async function buildMetricsWorkbook({
     const practitioner = isPractitionerScope(callerScope);
     const data = [];
     const unknownUserIds = [];
+    const auditSubjectIds = [];
 
     for (const userId of userIds) {
         const daily = await listDailyQuestions({
@@ -90,6 +93,7 @@ export async function buildMetricsWorkbook({
         });
         if (!daily) {
             unknownUserIds.push(userId);
+            auditSubjectIds.push(userId);
             continue;
         }
 
@@ -102,9 +106,11 @@ export async function buildMetricsWorkbook({
         });
         if (!questionnaires) {
             unknownUserIds.push(userId);
+            auditSubjectIds.push(daily.canonicalUserId);
             continue;
         }
 
+        auditSubjectIds.push(daily.canonicalUserId);
         data.push({
             subjectIdentifier: daily.user.pseudonym || userId,
             dailyRecords: daily.records,
@@ -113,6 +119,16 @@ export async function buildMetricsWorkbook({
     }
 
     if (unknownUserIds.length) {
+        if (auditContext) {
+            await recordAudit({
+                auditContext,
+                action: AUDIT_ACTIONS.EXPORT_METRICS,
+                resource: 'metrics-export',
+                subjectIds: auditSubjectIds,
+                exportFormat: 'xlsx',
+                outcome: 'REFUSED',
+            });
+        }
         throw new UnknownUserIdsError(unknownUserIds, {
             concealIds: practitioner,
         });
@@ -200,16 +216,41 @@ export async function buildMetricsWorkbook({
         wrapText: true,
     };
 
+    if (auditContext) {
+        await recordAudit({
+            auditContext,
+            action: AUDIT_ACTIONS.EXPORT_METRICS,
+            resource: 'metrics-export',
+            subjectIds: auditSubjectIds,
+            exportFormat: 'xlsx',
+            outcome: 'SERVED',
+        });
+    }
     return workbook;
 }
 
-export async function loadSessionForExport({ callerScope, sessionId }) {
+export async function loadSessionForExport({
+    callerScope,
+    auditContext,
+    sessionId,
+}) {
     requireDeveloperScope(callerScope);
     const sessions = await listSessionsForExport({
         callerScope,
         sessionIds: [sessionId],
     });
-    return sessions[0] || null;
+    const session = sessions[0] || null;
+    if (auditContext) {
+        await recordAudit({
+            auditContext,
+            action: AUDIT_ACTIONS.EXPORT_SESSION,
+            resource: 'session-transcript',
+            subjectIds: session ? [session.userId] : [sessionId],
+            exportFormat: 'txt',
+            outcome: session ? 'SERVED' : 'REFUSED',
+        });
+    }
+    return session;
 }
 
 export function sessionTranscriptFilename(session) {
@@ -241,6 +282,7 @@ export function buildSessionTranscript(session) {
 
 export async function buildSessionsArchive({
     callerScope,
+    auditContext,
     userId,
     sessionIds,
 }) {
@@ -253,7 +295,28 @@ export async function buildSessionsArchive({
         (sessionId) => byId.get(sessionId)?.userId !== userId
     );
     if (invalidSessionIds.length) {
+        if (auditContext) {
+            await recordAudit({
+                auditContext,
+                action: AUDIT_ACTIONS.EXPORT_SESSIONS,
+                resource: 'session-archive',
+                subjectIds: [userId],
+                exportFormat: 'zip',
+                outcome: 'REFUSED',
+            });
+        }
         throw new InvalidSessionOwnershipError(userId, invalidSessionIds);
+    }
+
+    if (auditContext) {
+        await recordAudit({
+            auditContext,
+            action: AUDIT_ACTIONS.EXPORT_SESSIONS,
+            resource: 'session-archive',
+            subjectIds: [userId],
+            exportFormat: 'zip',
+            outcome: 'SERVED',
+        });
     }
 
     const archive = new ZipArchive({ zlib: { level: 9 } });

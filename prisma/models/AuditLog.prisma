@@ -1,0 +1,30 @@
+enum AuditActorClass {
+  DEV
+  STAFF
+}
+
+enum AuditOutcome {
+  SERVED
+  REFUSED
+}
+
+model AuditLog {
+  id                  String          @id @default(cuid())
+  actorId             String          @map("actor_id")
+  actorClass          AuditActorClass @map("actor_class")
+  actorOrganizationId String?         @map("actor_organization_id")
+  actorOrganization   Organization?   @relation("AuditActorOrganization", fields: [actorOrganizationId], references: [id], onDelete: Restrict)
+  action              String
+  resource            String
+  subjectIds          String[]        @map("subject_ids")
+  exportFormat        String?         @map("export_format")
+  subjectCount        Int             @default(0) @map("subject_count")
+  outcome             AuditOutcome
+  ipAddress           String          @map("ip_address")
+  createdAt           DateTime        @default(now()) @map("created_at")
+
+  @@index([createdAt(sort: Desc)])
+  @@index([actorId, createdAt(sort: Desc)])
+  @@index([actorOrganizationId, createdAt(sort: Desc)])
+  @@map("audit_logs")
+}

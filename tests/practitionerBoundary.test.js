@@ -5,6 +5,7 @@ import jwt from 'jsonwebtoken';
 import { createRequest, createResponse } from 'node-mocks-http';
 
 const prisma = vi.hoisted(() => ({
+    auditLog: { create: vi.fn() },
     user: {
         findUnique: vi.fn(),
         findFirst: vi.fn(),
@@ -106,6 +107,7 @@ beforeEach(() => {
     process.env.STAFF_PSEUDONYM_SECRET = 'workbook-pseudonym-secret';
     process.env.JWT_SECRET = 'practitioner-boundary-secret';
     prisma.staffAccount.findUnique.mockResolvedValue(staff);
+    prisma.auditLog.create.mockResolvedValue({ id: 'audit-1' });
     prisma.user.findFirst.mockImplementation(async ({ where }) =>
         users.find(
             (candidate) =>

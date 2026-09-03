@@ -25,6 +25,22 @@
                     <div class="hub-card-title">Admin Dashboard</div>
                     <div class="hub-card-desc">Inspect users, LLM usage, and chat history.</div>
                 </RouterLink>
+
+                <RouterLink to="/admin/applications" class="hub-card">
+                    <div class="hub-icon">🧑‍⚕️</div>
+                    <div class="hub-card-title">Practitioner access</div>
+                    <div class="hub-card-desc">
+                        Review applications and manage organizations.
+                    </div>
+                </RouterLink>
+
+                <RouterLink to="/admin/audit-log" class="hub-card">
+                    <div class="hub-icon">🧾</div>
+                    <div class="hub-card-title">Audit log</div>
+                    <div class="hub-card-desc">
+                        Review data access and exports.
+                    </div>
+                </RouterLink>
             </div>
         </main>
     </div>

@@ -26,8 +26,8 @@ export async function setup() {
         PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION: 'yes',
     };
 
-    console.log('\n[integration setup] Running prisma db push on test database...');
-    execSync('npx prisma db push --schema prisma --force-reset', {
+    console.log('\n[integration setup] Applying migrations to a reset test database...');
+    execSync('npx prisma migrate reset --schema prisma --force --skip-seed', {
         env: safeEnv,
         stdio: 'inherit',
     });

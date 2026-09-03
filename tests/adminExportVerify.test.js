@@ -8,6 +8,7 @@ import ExcelJS from 'exceljs';
 import { createRequest, createResponse } from 'node-mocks-http';
 
 const prisma = vi.hoisted(() => ({
+    auditLog: { create: vi.fn() },
     user: { findUnique: vi.fn(), findMany: vi.fn() },
     dailyQuestion: { count: vi.fn(), findMany: vi.fn() },
     scale: { findUnique: vi.fn(), findMany: vi.fn() },
@@ -63,6 +64,7 @@ const authHeaders = () => ({
 
 beforeEach(() => {
     vi.clearAllMocks();
+    prisma.auditLog.create.mockResolvedValue({ id: 'audit-1' });
     process.env.JWT_SECRET = 'admin-export-verify-secret';
     process.env.ADMIN_USERNAMES = adminUser.email;
     userService.findById.mockResolvedValue(adminUser);

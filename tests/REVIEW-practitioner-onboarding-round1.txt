@@ -1,0 +1,200 @@
+REVIEW — practitioner-onboarding (round 1)
+Verdict: REQUEST_CHANGES
+Reviewer: tester
+Branch/worktree: feat/practitioner-onboarding @ /home/mindecho_backend/.worktrees/t_6a17d904 (uncommitted)
+
+=====================================================================
+BLOCKING FINDING
+=====================================================================
+B1. Practitioner data accesses are recorded under the pseudonym, so the audit
+    log cannot be searched by the person who was actually read.
+
+  Where:
+    src/services/adminMetricsService.js:130-135 (READ_DAILY_QUESTIONS REFUSED)
+    src/services/adminMetricsService.js:171-176 (READ_DAILY_QUESTIONS SERVED)
+    src/services/adminMetricsService.js:191-196, 208-213, 252-258 (READ_SCALE_SESSIONS)
+    src/services/adminExportService.js:118-126, 215-222 (EXPORT_METRICS)
+  All of these pass `subjectIds: [userId]` / `subjectIds: userIds` — i.e. the raw
+  path/body parameter. For a practitioner that parameter IS the pseudonym
+  (`subject-<16 hex>`), because findScopedUser (adminMetricsService.js:26-38)
+  resolves pseudonyms deliberately. By contrast listUsers
+  (adminMetricsService.js:71-77) records the REAL `user.userId`.
+
+  Observed, not inferred (live DB, tests/integration/testerPractitionerOnboarding.integration.test.js):
+    READ_DAILY_QUESTIONS subjectIds = ["subject-fff75de0d2b00bad"]
+    real userId                     = tu-a-t1786953918735
+    GET /api/admin/audit-log?subjectId=<real userId>  →  ['EXPORT_METRICS','LIST_USERS']
+    (the practitioner's read of that same person is NOT returned)
+
+  Concrete failure scenario: a practitioner in Org A opens a patient's daily
+  self-reports and exports their xlsx. Later a developer investigates who touched
+  that patient and filters the audit log by the patient's user id, as
+  specs/backoffice-audit-log/spec.md:61-63 requires. The practitioner's read and
+  export do not appear — only the developer's own activity does. The record
+  exists but is not attributable to the subject, which is the exact
+  accountability property this change is for
+  (spec.md:7-9 "record ... the subjects involved").
+  spec.md:53-55 asks for pseudonyms *when a record is read back by a
+  practitioner*; practitioners get 403 on /audit-log, so pseudonymising at WRITE
+  time buys nothing and costs the only reader (the developer) the linkage.
+
+  Suggested fix: resolve to the canonical `user.userId` before auditing —
+  findScopedUser already returns the row, so pass `user.userId` (falling back to
+  the request parameter only when the subject could not be resolved, i.e. the
+  REFUSED case). Do the same in adminExportService.buildMetricsWorkbook, which
+  already loads the users it is about to write. If pseudonymous presentation is
+  wanted for a future practitioner-facing audit view, apply it on read.
+
+=====================================================================
+NON-BLOCKING OBSERVATIONS
+=====================================================================
+N1. src/routes/admin.js:181-198 — refusedSubjectIds collects raw request values
+    with no length bound. A developer-only route hit by a practitioner with a
+    10k-entry `userIds` body writes one very large `subject_ids` array. Suggest
+    capping (e.g. first 100) in refusedSubjectIds. Not a data leak.
+N2. src/middleware/rateLimit.js:1 — per-process in-memory buckets; with more than
+    one backend replica the effective public-application limit is 5/IP/hour per
+    replica. Acceptable for the current single-container prod compose; worth a
+    note in docs/ENV.md.
+
+=====================================================================
+SPEC SCENARIO STATUS — every scenario, individually
+=====================================================================
+backoffice-audit-log/spec.md
+  Record written for a read ............................... PASS (live: READ_DAILY_QUESTIONS row with actor, class, org, resource, ip, time)
+  Record written for an export ............................ PASS (EXPORT_METRICS row carries exportFormat=xlsx, subjectCount=1)
+  Recording precedes delivery ............................. PASS (forced failure; see EVIDENCE E5)
+  Developer activity is recorded too ...................... PASS (live dev export + dev read both recorded, actorClass=DEV)
+  Refused attempts are recorded ........................... PASS (2 REFUSED rows for cross-org and ghost subject; REFUSED_ROUTE_ACCESS on dev-only routes)
+  Ordinary users are not audited .......................... PASS (auditContextFromRequest requires req.staff/req.dev; user routes never call it)
+  No modification path exists ............................. PASS (auditLog.test.js source scan + my live update/delete/updateMany/deleteMany/raw DELETE all refused)
+  Developers cannot delete records ........................ PASS (same; trigger raises SQLSTATE 55000, UPDATE/DELETE revoked from PUBLIC)
+  Record identifies rather than reproduces ................ PASS (no measurement values, answers, names, emails in real rows)
+  Practitioner subjects appear pseudonymously ............. FAIL — see B1 (pseudonymised at write, not at read; developer linkage lost)
+  Developer lists audit records ........................... PASS (reverse chronological, actor/subject/org/date filters exercised live)
+  Practitioner requests the audit log ..................... PASS (403)
+  Every data-bearing admin endpoint audits ................ PASS (mutation-proven; see EVIDENCE E4)
+
+practitioner-application/spec.md
+  An application is submitted ............................. PASS (202, PENDING, all five fields persisted)
+  Application requires an existing organization ........... PASS (inactive org → 400)
+  Duplicate pending application ........................... PASS (partial unique index on lower(email) WHERE PENDING; live P2002)
+  Application does not create access ...................... PASS (no StaffAccount before approval)
+  Applying is not authenticated ........................... PASS (public route, no auth middleware)
+  Submission does not disclose existing accounts .......... PASS (byte-identical 202 body for known vs novel address; no row created)
+  Developer lists applications ............................ PASS
+  Practitioner attempts review ............................ PASS (403)
+  Unauthenticated review attempt .......................... PASS (401)
+  Developer approves an application ....................... PASS (201, account bound to the named org, decidingDeveloperId + decidedAt set)
+  Approved account is usable .............................. PASS (staff login with the one-time initial password succeeds)
+  Developer rejects an application ........................ PASS (reason required; no account created)
+  A decided application cannot be decided again ........... PASS (second approve → 409)
+  Approval into a deactivated organization ................ PASS (refused in-transaction)
+  Accounts are not created by other means ................. PASS with note (see EVIDENCE E6)
+  Developer deactivates a practitioner .................... PASS (re-login 401; live refresh tokens → 0)
+  Deactivation does not erase history ..................... PASS (application row still APPROVED, audit rows intact)
+
+user-organization-assignment/spec.md
+  Developer assigns one user .............................. PASS
+  Developer reassigns a user .............................. PASS
+  Developer removes membership ............................ PASS
+  Assignment to an inactive organization .................. PASS (400)
+  Only developers may assign .............................. PASS (403 + REFUSED row)
+  Assignment is recorded .................................. PASS (ASSIGN_ORGANIZATION row in the same transaction)
+  Developer submits a bulk assignment ..................... PASS
+  Bulk assignment is all or nothing ....................... PASS (one bad entry → 400 with per-index faults, zero rows changed — verified by re-reading the user)
+  Bulk size is bounded .................................... PASS (101 → 400 stating 100)
+  Organization carries a join code ........................ PASS (NOT NULL + unique index; backfilled)
+  User joins with a valid code ............................ PASS
+  Invalid or inactive code ................................ PASS (unknown vs inactive-org: identical status and byte-identical body; no org name/id disclosed)
+  A user already in an organization ....................... PASS (409, directed to a developer)
+  Developer can rotate a code ............................. PASS (old code refused immediately by a fresh user)
+  Join codes are not enumerable ........................... PASS (24 random bytes base64url; 10 attempts/IP/15min)
+  Newly assigned user becomes visible ..................... PASS (same live staff session, next request)
+  Removed user disappears ................................. PASS (next request excludes them; direct request byte-identical to ghost)
+
+=====================================================================
+EVIDENCE — commands run and actual results
+=====================================================================
+E1. git diff main...feat/practitioner-onboarding is empty — the work is
+    UNCOMMITTED in the worktree. Reviewed via `git diff` + `git status` in
+    /home/mindecho_backend/.worktrees/t_6a17d904 (24 modified, 20 untracked).
+E2. npx vitest run  (10 change-relevant unit files)
+    → Test Files 10 passed, Tests 97 passed.
+E3. docker compose -f docker-compose.test.yml up -d --wait → Healthy.
+    npx vitest run --config vitest.integration.config.js
+    → 5 files, 51 tests, 49 passed / 2 failed. Both failures are in
+      tests/integration/chat-initial.integration.test.js (INITIAL-mode
+      maxRounds 5 vs 20) — pre-existing, unrelated to this change.
+E4. Audit-coverage mutation proof: I added an unaudited route
+    `GET /api/admin/tester-leak/:userId` returning another person's User row to
+    src/routes/admin.js and ran the coverage tests. Result: 2 failures —
+    tests/auditLog.test.js "every registered admin route declares audit coverage"
+    and tests/adminRouteAccess.test.js "expected 20 registered routes, got 21".
+    I then removed the route; `git diff src/routes/admin.js` and the re-run
+    (16/16 passing) confirm nothing of mine remains in production code.
+E5. Audit-before-delivery, forced failure: added
+    `ALTER TABLE audit_logs ADD CONSTRAINT tester_block_insert CHECK (false)`
+    against the live test DB, then performed a real developer xlsx export.
+    Result: status 500, Content-Disposition undefined, response buffer length 0,
+    Postgres 23514 raised from auditService.js:53 via adminExportService.js:216.
+    Constraint dropped; the same export then returned 200 with a non-empty body.
+E6. Account-creation bypass search: grepped the whole repo (excluding
+    node_modules / package-lock / generated prisma-client) for
+    staffAccount.create / upsert / staff_accounts. Only production writer is
+    src/services/practitionerApplicationService.js:135, inside the approval
+    transaction and always with `applicationId`. No seed script, no CLI script
+    (scripts/ has none), no bootstrap path. Direct creations exist ONLY in tests
+    (tests/integration/tenancyBoundary.integration.test.js:62,496 and my own
+    fixture), which are not used by production code. Note: `applicationId` is
+    nullable, so a manual DB insert would still be possible — acceptable, but the
+    "traceable to the application that produced it" invariant is enforced by
+    application code, not by the schema.
+E7. Immutability at the data layer, through the app's own Prisma client:
+    update / delete / updateMany / deleteMany / raw `DELETE FROM audit_logs`
+    ALL rejected with "audit_logs rows are immutable"; the row still reads back
+    unchanged.
+E8. Storage keys: admin-frontend/src/api/client.js:2-4 uses prefix
+    `mindecho_admin_` → `mindecho_admin_access_token`, `mindecho_admin_refresh_token`.
+    dev-frontend uses `mindecho_token` / `mindecho_user`
+    (dev-frontend/src/stores/auth.js:6-7). No shared key.
+E9. admin-frontend has no chat screen: grep for "chat" across admin-frontend/src
+    returns nothing; its router (src/router/index.js) exposes login, users,
+    user-metrics, applications only. Chat routes are user-JWT only
+    (src/routes/chat.js:13-16 → middleware/auth.js:16 requires accountClass
+    'user'), so a staff token cannot reach them.
+E10. nginx: `git diff nginx/conf.d/default.conf` adds `/adminWebpage/` to BOTH
+    server blocks (lines 49-53 and 109-113); the two `/testWebpage/chatbot/`
+    locations are untouched by the diff. docker-compose.prod.yml:140 mounts
+    ./admin-frontend/dist read-only.
+E11. Migration: 20260817080000_practitioner_onboarding is additive only — no
+    DROP, no ALTER of existing columns except adding join_code (backfilled with
+    gen_random_uuid() then set NOT NULL) and staff_accounts.application_id
+    (nullable). `users.organization_id` is NOT backfilled. `npx prisma validate`
+    (with DATABASE_URL from .env.test): "The schemas at prisma are valid".
+E12. Regression: all admin-roles-and-orgs tenancy/de-identification tests pass
+    with assertions unchanged. The only fixture edits are the addition of
+    `joinCode` to organization.create calls
+    (tests/integration/tenancyBoundary.integration.test.js:87-107, 460-465) —
+    legitimate and forced by the new NOT NULL column — and `auditLog: { create }`
+    added to the hoisted prisma mocks in five unit files. No assertion was
+    weakened or removed.
+E13. My added file: tests/integration/testerPractitionerOnboarding.integration.test.js
+    → 17 tests, 17 passed. Combined run of tenancy + onboarding + my file +
+    admin + auth integration suites: 5 files, 55 tests, 55 passed.
+
+=====================================================================
+NOT VERIFIED (and why)
+=====================================================================
+- No browser walkthrough of admin-frontend or dev-frontend. Both are Vue SPAs and
+  this host has no driven browser session wired to the prod nginx; I verified the
+  surfaces by source (routes, storage keys, absence of chat) instead.
+- nginx config was not loaded into a running nginx — running dev/prod compose is
+  forbidden by the repo AGENTS.md. Verified by reading the diff only.
+- Rate limiting was verified by reading src/middleware/rateLimit.js and the two
+  call sites, not by exhausting the windows live (the fixed windows are 1h/15min
+  and the buckets are process-local).
+- npm dependency advisories in the two frontends were not triaged; they are
+  inherited and out of scope for this change.
+- I did not run the whole repository `npm test`; the coder recorded pre-existing
+  unrelated baseline failures there and E3 confirms the chat-initial ones.

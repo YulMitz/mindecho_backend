@@ -1,6 +1,5 @@
 const BASE_URL = import.meta.env.VITE_API_BASE || '/dev-api';
 
-
 async function request(path, options = {}) {
     const token = localStorage.getItem('mindecho_token');
 
@@ -34,6 +33,10 @@ export function get(path) {
 
 export function post(path, body) {
     return request(path, { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function patch(path, body) {
+    return request(path, { method: 'PATCH', body: JSON.stringify(body) });
 }
 
 export function del(path) {

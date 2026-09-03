@@ -16,6 +16,11 @@ import {
     sessionTranscriptFilename,
     UnknownUserIdsError,
 } from '../services/adminExportService.js';
+import {
+    AUDIT_ACTIONS,
+    auditContextFromRequest,
+    recordAudit,
+} from '../services/auditService.js';
 
 const prisma = new PrismaClient();
 
@@ -102,7 +107,10 @@ function taipeiDateString(date) {
 export const listUsers = async (req, res, next) => {
     try {
         return res.json({
-            users: await listUsersService({ callerScope: req.callerScope }),
+            users: await listUsersService({
+                callerScope: req.callerScope,
+                auditContext: auditContextFromRequest(req),
+            }),
         });
     } catch (err) {
         next(err);
@@ -291,6 +299,13 @@ export const llmStats = async (req, res, next) => {
             };
         });
 
+        await recordAudit({
+            auditContext: auditContextFromRequest(req),
+            action: AUDIT_ACTIONS.READ_LLM_STATS,
+            resource: 'llm-stats',
+            subjectIds: perUser.map((user) => user.userId).filter(Boolean),
+            outcome: 'SERVED',
+        });
         return res.json({
             window: { from: from.toISOString(), to: to.toISOString(), days },
             totals,
@@ -318,7 +333,16 @@ export const getUserChats = async (req, res, next) => {
             where: { userId },
             select: { id: true, userId: true, name: true, email: true },
         });
-        if (!user) return res.status(404).json({ message: 'User not found' });
+        if (!user) {
+            await recordAudit({
+                auditContext: auditContextFromRequest(req),
+                action: AUDIT_ACTIONS.READ_CHATS,
+                resource: 'chat-sessions',
+                subjectIds: [userId],
+                outcome: 'REFUSED',
+            });
+            return res.status(404).json({ message: 'User not found' });
+        }
 
         const [totalSessions, sessions] = await Promise.all([
             prisma.chatSession.count({ where: { userId: user.userId } }),
@@ -355,6 +379,13 @@ export const getUserChats = async (req, res, next) => {
             }),
         ]);
 
+        await recordAudit({
+            auditContext: auditContextFromRequest(req),
+            action: AUDIT_ACTIONS.READ_CHATS,
+            resource: 'chat-sessions',
+            subjectIds: [userId],
+            outcome: 'SERVED',
+        });
         return res.json({
             user,
             sessions: sessions.map((s) => {
@@ -394,6 +425,7 @@ export const getUserDailyQuestions = async (req, res, next) => {
         );
         const result = await listDailyQuestionsService({
             callerScope: req.callerScope,
+            auditContext: auditContextFromRequest(req),
             userId: req.params.userId,
             from,
             to,
@@ -432,6 +464,7 @@ export const getUserScaleSessions = async (req, res, next) => {
         }
         const result = await listScaleSessionsService({
             callerScope: req.callerScope,
+            auditContext: auditContextFromRequest(req),
             userId: req.params.userId,
             scaleCode: req.query.scaleCode,
             from,
@@ -469,6 +502,7 @@ export const exportUserMetrics = async (req, res, next) => {
         const userId = req.params.userId;
         const workbook = await buildMetricsWorkbook({
             callerScope: req.callerScope,
+            auditContext: auditContextFromRequest(req),
             userIds: [userId],
             ...range,
             includeUserId: false,
@@ -520,6 +554,7 @@ export const exportMetricsBatch = async (req, res, next) => {
         const uniqueUserIds = [...new Set(userIds)];
         const workbook = await buildMetricsWorkbook({
             callerScope: req.callerScope,
+            auditContext: auditContextFromRequest(req),
             userIds: uniqueUserIds,
             ...range,
             includeUserId: true,
@@ -542,6 +577,7 @@ export const exportSessionTranscript = async (req, res, next) => {
     try {
         const session = await loadSessionForExport({
             callerScope: req.callerScope,
+            auditContext: auditContextFromRequest(req),
             sessionId: req.params.sessionId,
         });
         if (!session)
@@ -590,6 +626,7 @@ export const exportSessionsBatch = async (req, res, next) => {
         const uniqueSessionIds = [...new Set(sessionIds)];
         const archive = await buildSessionsArchive({
             callerScope: req.callerScope,
+            auditContext: auditContextFromRequest(req),
             userId,
             sessionIds: uniqueSessionIds,
         });

@@ -5,6 +5,7 @@ import jwt from 'jsonwebtoken';
 import { createRequest, createResponse } from 'node-mocks-http';
 
 const prisma = vi.hoisted(() => ({
+    auditLog: { create: vi.fn() },
     user: {
         findUnique: vi.fn(),
         findMany: vi.fn(),
@@ -88,6 +89,7 @@ beforeEach(() => {
     process.env.ADMIN_USERNAMES = adminUser.email;
     userService.findById.mockResolvedValue(adminUser);
     prisma.user.count.mockResolvedValue(1);
+    prisma.auditLog.create.mockResolvedValue({ id: 'audit-1' });
 });
 
 describe('admin metrics visibility', () => {

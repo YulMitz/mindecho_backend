@@ -31,6 +31,7 @@ model User {
   emergencyContacts    EmergencyContact[]
   diaryAnalyses        DiaryAnalysis[]
   organization         Organization?      @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  decidedPractitionerApplications PractitionerApplication[] @relation("PractitionerApplicationDecider")
 
   @@index([organizationId])
   @@map("users")

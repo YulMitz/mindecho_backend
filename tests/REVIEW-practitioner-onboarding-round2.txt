@@ -1,0 +1,111 @@
+APPROVE — practitioner-onboarding, round 2 (tester seat, card t_80f390f8)
+
+Scope: round-2 re-verification only, per the card. Round 1 passed everything except
+blocking finding B1 (practitioner reads/exports audited under the pseudonym, so a
+developer filtering the audit log by the real subject id could not find them).
+
+VERDICT: APPROVE. B1 is genuinely fixed, executed not reasoned, and nothing that
+round 1 passed has regressed.
+
+------------------------------------------------------------------
+Method
+------------------------------------------------------------------
+I did not rely on the coder's own assertions. I read the diff
+(git diff -- src/services/adminMetricsService.js src/services/adminExportService.js)
+and then wrote an independent probe:
+
+  tests/integration/testerRound2Practitioner.integration.test.js   (tester-authored)
+
+It builds its own orgs/users/staff/dev fixtures, drives the real Express app against
+the real test DB (docker-compose.test.yml, port 5555), reads audit_logs with raw SQL
+(prisma.$queryRawUnsafe) rather than through the app's own view, and exercises the
+developer audit-log filter over HTTP.
+
+------------------------------------------------------------------
+Evidence
+------------------------------------------------------------------
+1. B1 fixed — real read + real export, raw DB inspection, developer filter
+
+   npx vitest run --config vitest.integration.config.js \
+     tests/integration/testerRound2Practitioner.integration.test.js
+   -> 1 file passed, 5 tests passed.
+
+   What the passing assertions actually prove:
+   - Practitioner GET /api/admin/users/<pseudonym>/daily-questions  -> 200
+   - Practitioner GET /api/admin/users/<pseudonym>/metrics/export.xlsx -> 200, >0 bytes
+   - Raw SQL: SELECT action, outcome, subject_ids FROM audit_logs WHERE actor_id=<staff>
+     returns exactly 2 rows (READ_DAILY_QUESTIONS, EXPORT_METRICS), each with
+     subject_ids = [<real userA.userId>] and NOT containing the pseudonym.
+   - GET /api/admin/audit-log?subjectId=<real userId> as DEV returns the practitioner's
+     rows: EXPORT_METRICS, LIST_USERS, READ_DAILY_QUESTIONS.
+     (LIST_USERS also correctly resolves to the real id — an improvement, not a defect.)
+   - Negative control: GET /api/admin/audit-log?subjectId=<pseudonym> returns ZERO rows
+     for that staff actor, i.e. the pseudonym is no longer the stored key.
+
+   Implementation reviewed: adminMetricsService.js:178,220,269 return canonicalUserId and
+   audit with user.userId; unresolved refusals keep the supplied identifier
+   (adminMetricsService.js:130-136, 196-202). adminExportService.js:109,113 push
+   daily.canonicalUserId into auditSubjectIds, with the unknown id preserved verbatim at
+   :95. That is the correct split: real id when resolvable, supplied id when not.
+
+2. No response-surface regression
+   Independent test collected /api/admin/users, daily-questions, scale-sessions bodies
+   plus the export Content-Disposition and asserted none contains userA.userId,
+   userA.email or userA.name, while the user list still contains the pseudonym. PASS.
+   Cross-org (userB) vs ghost read: identical status code AND byte-identical body; both
+   audited as REFUSED under the supplied identifier. PASS.
+
+3. Audit rows carry no sensitive content
+   SELECT * FROM audit_logs WHERE actor_id=<staff>, serialized: contains no email, no
+   name, no "physical", no "password". PASS.
+
+4. Fail-closed still holds
+   ALTER TABLE "audit_logs" ADD CONSTRAINT r2_block_insert CHECK (false) NOT VALID
+   -> practitioner export returns 500, 0 bytes, no Content-Disposition header.
+   Constraint dropped in a finally block; a subsequent read returns 200 again.
+   Post-run check:
+     select conname from pg_constraint where conrelid='audit_logs'::regclass;
+     -> only audit_logs_actor_organization_id_fkey, audit_logs_pkey. Clean.
+
+5. Regression
+   Unit (10 change-relevant files):
+     npx vitest run tests/adminExport.test.js tests/adminExportVerify.test.js \
+       tests/adminExportVerifyRound2.test.js tests/adminMetrics.test.js \
+       tests/adminRouteAccess.test.js tests/practitionerBoundary.test.js \
+       tests/practitionerApplication.test.js tests/orgAssignment.test.js \
+       tests/auditLog.test.js tests/middleware/authenticateStaff.test.js
+     -> 10 files passed, 99 tests passed.  (round-1 baseline 97/97 — beaten)
+
+   Integration (full config, incl. tenancy, onboarding, tester, admin, auth):
+     npx vitest run --config vitest.integration.config.js
+     -> 6 files passed / 1 failed; 74 passed / 2 failed.
+     The only failures are the documented pre-existing
+     tests/integration/chat-initial.integration.test.js INITIAL maxRounds 20-vs-5
+     assertions (chat-initial.integration.test.js:117, :212) — unrelated to this change.
+     (round-1 baseline 55/55 on the named subset — all of those files are green here.)
+
+6. tests/integration/testerPractitionerOnboarding.integration.test.js:208-215 no longer
+   pins the wrong behaviour: it now asserts rows[0].subjectIds toEqual [userA.userId].
+   That file is 20/20 green.
+
+   npx prettier --check tests/integration/testerRound2Practitioner.integration.test.js
+   -> All matched files use Prettier code style.
+
+------------------------------------------------------------------
+Probes / cleanup
+------------------------------------------------------------------
+No production-code probe was added at any point, so none needed removal. The only file I
+added is the tester-owned integration test above (within tester scope: tests/). The
+temporary DB constraint r2_block_insert was dropped and verified absent.
+
+------------------------------------------------------------------
+What I did NOT verify this round (by design, per the card)
+------------------------------------------------------------------
+- The non-B1 surface of the change (application approval flow, join-code opacity,
+  org assignment, rate limiting, route access matrix) — verified and passed in round 1,
+  not re-derived here beyond the regression suites above.
+- The frontend changes under dev-frontend/ and admin-frontend/.
+- Round-1 non-blocking observations remain open and were deliberately left unfixed:
+  refusedSubjectIds is unbounded (src/routes/admin.js:214) and the per-process
+  rate-limit caveat is undocumented. Neither blocks approval.
+- Nothing was committed, pushed or deployed; only docker-compose.test.yml was used.

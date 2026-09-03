@@ -155,3 +155,27 @@ admin responses, and treat the audience of each admin screen as an explicit deci
 separate `admin-frontend/` is planned for practitioners; `dev-frontend/` stays developer-only.
 Staff endpoints are `/api/staff-auth/login`, `/refresh`, and `/logout`. Staff access lasts one
 hour and refresh lasts 30 days. `admin-frontend/` remains out of scope.
+
+---
+
+## `practitioner-onboarding` (C4) — admission, audit, and assignment
+
+🟢 **Practitioner onboarding and the practitioner web application are now active.**
+
+- Public: `GET /api/staff/organizations`, `POST /api/staff/applications`.
+- Developer review: `GET /api/admin/applications`, approve/reject endpoints, and practitioner
+  deactivation. Approval returns a generated initial password exactly once for out-of-band
+  delivery.
+- Developer assignment: organization list/create, single and atomic bulk user assignment,
+  and join-code rotation under `/api/admin/**`.
+- User self-service: `POST /api/user/join-organization`.
+- Accountability: `GET /api/admin/audit-log` supports actor, subject, organization, and date
+  filters. Data reads and exports are recorded before delivery.
+
+The new `admin-frontend/` is served at `/adminWebpage/`, has no chat routes, and stores
+credentials under `mindecho_admin_` keys (`mindecho_admin_access_token` and
+`mindecho_admin_refresh_token`). The developer app continues to use `mindecho_token`; these
+keys must stay distinct because both applications are same-origin.
+
+`dev-frontend/` gains application review, organization/assignment management, and audit-log
+screens. Its Vite base and `/testWebpage/chatbot/` public path are unchanged.

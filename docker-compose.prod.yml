@@ -137,6 +137,7 @@ services:
       - /etc/letsencrypt:/etc/letsencrypt:ro
       #- ./certs-mock:/etc/letsencrypt:ro
       - ./dev-frontend/dist:/usr/share/nginx/html/testWebpage/chatbot:ro
+      - ./admin-frontend/dist:/usr/share/nginx/html/adminWebpage:ro
 
     depends_on:
       backend:

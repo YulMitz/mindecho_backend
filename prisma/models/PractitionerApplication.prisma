@@ -1,0 +1,27 @@
+enum PractitionerApplicationState {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model PractitionerApplication {
+  id                  String                       @id @default(cuid())
+  applicantName       String                       @map("applicant_name")
+  email               String
+  jobTitle            String                       @map("job_title")
+  organizationId      String                       @map("organization_id")
+  organization        Organization                 @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  affiliationEvidence String                       @db.Text @map("affiliation_evidence")
+  state               PractitionerApplicationState @default(PENDING)
+  decidingDeveloperId String?                      @map("deciding_developer_id")
+  decidingDeveloper   User?                        @relation("PractitionerApplicationDecider", fields: [decidingDeveloperId], references: [id], onDelete: Restrict)
+  decidedAt           DateTime?                    @map("decided_at")
+  rejectionReason     String?                      @db.Text @map("rejection_reason")
+  staffAccount        StaffAccount?
+  createdAt           DateTime                     @default(now()) @map("created_at")
+
+  @@index([email, state])
+  @@index([organizationId, state, createdAt(sort: Desc)])
+  @@index([decidingDeveloperId])
+  @@map("practitioner_applications")
+}

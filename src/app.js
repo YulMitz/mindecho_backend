@@ -16,6 +16,7 @@ import reasonRoute from './routes/reason.js';
 import healthRoute from './routes/health.js';
 import adminRoute from './routes/admin.js';
 import staffAuthRoute from './routes/staffAuth.js';
+import staffApplicationsRoute from './routes/staffApplications.js';
 // import analysisRoute from './routes/analysis.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import path from 'path';
@@ -71,6 +72,7 @@ app.use(express.urlencoded({ extended: true }));
 // Routes
 app.use('/api/auth', authRoute);
 app.use('/api/staff-auth', staffAuthRoute);
+app.use('/api/staff', staffApplicationsRoute);
 app.use('/api/user', userRoute);
 app.use('/api/main', mainRoute);
 app.use('/api/chat', chatRoute);

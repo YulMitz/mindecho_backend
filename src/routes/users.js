@@ -1,8 +1,43 @@
 import express from 'express';
 import { authenticate } from '../middleware/auth.js';
 import { UserService } from '../services/userService.js';
+import { fixedWindowRateLimit } from '../middleware/rateLimit.js';
+import {
+    joinOrganization,
+    OrganizationAssignmentError,
+} from '../services/organizationAssignmentService.js';
 
 const router = express.Router();
+
+export const JOIN_CODE_RATE_LIMIT = 10;
+export const JOIN_CODE_RATE_WINDOW_MS = 15 * 60 * 1000;
+
+router.post(
+    '/join-organization',
+    authenticate,
+    fixedWindowRateLimit({
+        limit: JOIN_CODE_RATE_LIMIT,
+        windowMs: JOIN_CODE_RATE_WINDOW_MS,
+        message: 'Too many join-code attempts. Please try again later.',
+    }),
+    async (req, res, next) => {
+        try {
+            return res.json({
+                membership: await joinOrganization({
+                    user: req.user,
+                    joinCode: req.body?.joinCode,
+                }),
+            });
+        } catch (error) {
+            if (error instanceof OrganizationAssignmentError) {
+                return res
+                    .status(error.status)
+                    .json({ message: error.message });
+            }
+            return next(error);
+        }
+    }
+);
 
 router.get('/profile', authenticate, async (req, res) => {
     try {

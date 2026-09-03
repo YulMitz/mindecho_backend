@@ -84,16 +84,27 @@ beforeAll(async () => {
         process.env.STAFF_PSEUDONYM_SECRET || 'tester-pseudonym-secret';
 
     orgA = await prisma.organization.create({
-        data: { name: 'Org A', type: 'school', code: `orgA-${ts}` },
+        data: {
+            name: 'Org A',
+            type: 'school',
+            code: `orgA-${ts}`,
+            joinCode: `join-orgA-${ts}`,
+        },
     });
     orgB = await prisma.organization.create({
-        data: { name: 'Org B', type: 'school', code: `orgB-${ts}` },
+        data: {
+            name: 'Org B',
+            type: 'school',
+            code: `orgB-${ts}`,
+            joinCode: `join-orgB-${ts}`,
+        },
     });
     orgDead = await prisma.organization.create({
         data: {
             name: 'Org Dead',
             type: 'school',
             code: `orgDead-${ts}`,
+            joinCode: `join-orgDead-${ts}`,
             isActive: false,
         },
     });
@@ -446,7 +457,12 @@ describe('staff authentication (live)', () => {
         expect(r1.statusCode).toBe(401);
 
         const orgToKill = await prisma.organization.create({
-            data: { name: 'Org K', type: 'school', code: `orgK-${ts}` },
+            data: {
+                name: 'Org K',
+                type: 'school',
+                code: `orgK-${ts}`,
+                joinCode: `join-orgK-${ts}`,
+            },
         });
         const staffK = await makeStaff(`sk-${ts}@example.com`, orgToKill.id);
         const l2 = await staffLogin(staffK.email);

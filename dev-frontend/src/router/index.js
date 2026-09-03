@@ -35,6 +35,21 @@ const routes = [
         meta: { requiresAuth: true },
     },
     {
+        path: '/admin/applications',
+        component: () => import('../views/AdminApplicationsView.vue'),
+        meta: { requiresAuth: true },
+    },
+    {
+        path: '/admin/organizations',
+        component: () => import('../views/AdminOrganizationsView.vue'),
+        meta: { requiresAuth: true },
+    },
+    {
+        path: '/admin/audit-log',
+        component: () => import('../views/AdminAuditLogView.vue'),
+        meta: { requiresAuth: true },
+    },
+    {
         path: '/chat',
         component: () => import('../views/ChatLayout.vue'),
         meta: { requiresAuth: true },

@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import { createRequest, createResponse } from 'node-mocks-http';
 
 const prisma = vi.hoisted(() => ({
+    auditLog: { create: vi.fn(), count: vi.fn(), findMany: vi.fn() },
     staffAccount: { findUnique: vi.fn() },
     user: {
         count: vi.fn(),
@@ -84,6 +85,9 @@ beforeEach(() => {
     process.env.STAFF_PSEUDONYM_SECRET = 'route-pseudonym-secret';
     process.env.ADMIN_USERNAMES = staff.email;
     prisma.staffAccount.findUnique.mockResolvedValue(staff);
+    prisma.auditLog.create.mockResolvedValue({ id: 'audit-1' });
+    prisma.auditLog.count.mockResolvedValue(0);
+    prisma.auditLog.findMany.mockResolvedValue([]);
     prisma.user.findFirst.mockResolvedValue(subject);
     prisma.user.findMany.mockResolvedValue([subject]);
     prisma.message.groupBy.mockResolvedValue([]);
@@ -124,6 +128,19 @@ describe('backoffice route access classes', () => {
             { method: 'get', path: '/sessions/:sessionId/export.txt' },
             { method: 'post', path: '/export/sessions' },
             { method: 'get', path: '/scales' },
+            { method: 'get', path: '/applications' },
+            { method: 'post', path: '/applications/:applicationId/approve' },
+            { method: 'post', path: '/applications/:applicationId/reject' },
+            { method: 'patch', path: '/staff/:staffId/deactivate' },
+            { method: 'get', path: '/organizations' },
+            { method: 'post', path: '/organizations' },
+            {
+                method: 'post',
+                path: '/organizations/:organizationId/rotate-join-code',
+            },
+            { method: 'patch', path: '/users/:userId/organization' },
+            { method: 'post', path: '/users/organization-assignments' },
+            { method: 'get', path: '/audit-log' },
         ]);
     });
 
@@ -183,11 +200,71 @@ describe('backoffice route access classes', () => {
                 },
             ],
             ['get /scales', { method: 'GET', url: '/api/admin/scales' }],
+            [
+                'get /applications',
+                { method: 'GET', url: '/api/admin/applications' },
+            ],
+            [
+                'post /applications/:applicationId/approve',
+                {
+                    method: 'POST',
+                    url: '/api/admin/applications/application-1/approve',
+                },
+            ],
+            [
+                'post /applications/:applicationId/reject',
+                {
+                    method: 'POST',
+                    url: '/api/admin/applications/application-1/reject',
+                    body: { reason: 'Not eligible' },
+                },
+            ],
+            [
+                'patch /staff/:staffId/deactivate',
+                { method: 'PATCH', url: '/api/admin/staff/staff-1/deactivate' },
+            ],
+            [
+                'get /organizations',
+                { method: 'GET', url: '/api/admin/organizations' },
+            ],
+            [
+                'post /organizations',
+                {
+                    method: 'POST',
+                    url: '/api/admin/organizations',
+                    body: { name: 'Org', type: 'school', code: 'org' },
+                },
+            ],
+            [
+                'post /organizations/:organizationId/rotate-join-code',
+                {
+                    method: 'POST',
+                    url: '/api/admin/organizations/org-a/rotate-join-code',
+                },
+            ],
+            [
+                'patch /users/:userId/organization',
+                {
+                    method: 'PATCH',
+                    url: `/api/admin/users/${subject.userId}/organization`,
+                    body: { organizationId: 'org-a' },
+                },
+            ],
+            [
+                'post /users/organization-assignments',
+                {
+                    method: 'POST',
+                    url: '/api/admin/users/organization-assignments',
+                    body: { assignments: [] },
+                },
+            ],
+            ['get /audit-log', { method: 'GET', url: '/api/admin/audit-log' }],
         ]);
         const registered = adminRouter.stack.filter((layer) => layer.route);
 
         expect(registered).toHaveLength(requestByRoute.size);
         for (const layer of registered) {
+            prisma.auditLog.create.mockClear();
             const method = Object.keys(layer.route.methods)[0];
             const key = `${method} ${layer.route.path}`;
             const request = requestByRoute.get(key);
@@ -206,10 +283,23 @@ describe('backoffice route access classes', () => {
                 `missing access definition for ${key}`
             ).toBeDefined();
 
+            const auditsBefore = prisma.auditLog.create.mock.calls.length;
             const res = await executeRequest({
                 ...request,
                 headers: staffHeaders(),
             });
+
+            if (definition.auditRequired) {
+                expect(
+                    prisma.auditLog.create.mock.calls.length,
+                    `${key} did not write its required audit row`
+                ).toBeGreaterThan(auditsBefore);
+            } else {
+                expect(
+                    prisma.auditLog.create.mock.calls.length,
+                    `${key} unexpectedly wrote an audit row`
+                ).toBe(auditsBefore);
+            }
 
             if (definition.access === 'devOnly') {
                 expect(res.statusCode, key).toBe(403);
@@ -217,8 +307,21 @@ describe('backoffice route access classes', () => {
                     res.getHeader('content-disposition'),
                     key
                 ).toBeUndefined();
+                expect(prisma.auditLog.create, key).toHaveBeenLastCalledWith({
+                    data: expect.objectContaining({
+                        action: 'REFUSED_ROUTE_ACCESS',
+                        outcome: 'REFUSED',
+                    }),
+                });
             } else {
                 expect(res.statusCode, key).toBe(200);
+                if (definition.auditRequired) {
+                    expect(prisma.auditLog.create, key).toHaveBeenCalledTimes(
+                        1
+                    );
+                } else {
+                    expect(prisma.auditLog.create, key).not.toHaveBeenCalled();
+                }
                 const responseText = res._getData().toString();
                 for (const identifyingValue of [
                     subject.id,

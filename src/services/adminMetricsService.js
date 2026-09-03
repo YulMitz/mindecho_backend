@@ -4,7 +4,8 @@ import {
     requireCallerScope,
     requireDeveloperScope,
 } from './callerScope.js';
-import { deidentifyUser } from './deidentify.js';
+import { deidentifyUser, subjectPseudonym } from './deidentify.js';
+import { AUDIT_ACTIONS, recordAudit } from './auditService.js';
 
 const USER_SELECT = {
     id: true,
@@ -14,15 +15,34 @@ const USER_SELECT = {
     organizationId: true,
 };
 
-const findScopedUser = async (userId, callerScope) =>
-    isPractitionerScope(callerScope)
-        ? prisma.user.findFirst({
-              where: { userId, organizationId: callerScope.organizationId },
-              select: USER_SELECT,
-          })
-        : prisma.user.findUnique({ where: { userId }, select: USER_SELECT });
+const findScopedUser = async (userId, callerScope) => {
+    if (!isPractitionerScope(callerScope)) {
+        return prisma.user.findUnique({
+            where: { userId },
+            select: USER_SELECT,
+        });
+    }
+    const direct = await prisma.user.findFirst({
+        where: { userId, organizationId: callerScope.organizationId },
+        select: USER_SELECT,
+    });
+    if (direct || !userId.startsWith('subject-')) return direct;
+    const candidates = await prisma.user.findMany({
+        where: { organizationId: callerScope.organizationId },
+        select: USER_SELECT,
+    });
+    return (
+        candidates.find(
+            (candidate) => subjectPseudonym(candidate.id) === userId
+        ) || null
+    );
+};
 
-export async function listUsers({ callerScope } = {}) {
+const auditIfRequested = async (auditContext, entry) => {
+    if (auditContext) await recordAudit({ auditContext, ...entry });
+};
+
+export async function listUsers({ callerScope, auditContext } = {}) {
     requireCallerScope(callerScope);
     const practitioner = isPractitionerScope(callerScope);
     const users = await prisma.user.findMany({
@@ -46,6 +66,13 @@ export async function listUsers({ callerScope } = {}) {
             createdAt: true,
             dataAnalysisConsent: true,
         },
+    });
+
+    await auditIfRequested(auditContext, {
+        action: AUDIT_ACTIONS.LIST_USERS,
+        resource: 'users',
+        subjectIds: users.map((user) => user.userId),
+        outcome: 'SERVED',
     });
 
     if (practitioner) {
@@ -91,6 +118,7 @@ export async function listUsers({ callerScope } = {}) {
 
 export async function listDailyQuestions({
     callerScope,
+    auditContext,
     userId,
     from,
     to,
@@ -99,7 +127,15 @@ export async function listDailyQuestions({
 }) {
     requireCallerScope(callerScope);
     const user = await findScopedUser(userId, callerScope);
-    if (!user) return null;
+    if (!user) {
+        await auditIfRequested(auditContext, {
+            action: AUDIT_ACTIONS.READ_DAILY_QUESTIONS,
+            resource: 'daily-questions',
+            subjectIds: [userId],
+            outcome: 'REFUSED',
+        });
+        return null;
+    }
 
     const where = { userId: user.id };
     if (from || to) {
@@ -132,11 +168,23 @@ export async function listDailyQuestions({
         }),
     ]);
 
-    return { user: deidentifyUser(user, callerScope), records, total };
+    await auditIfRequested(auditContext, {
+        action: AUDIT_ACTIONS.READ_DAILY_QUESTIONS,
+        resource: 'daily-questions',
+        subjectIds: [user.userId],
+        outcome: 'SERVED',
+    });
+    return {
+        canonicalUserId: user.userId,
+        user: deidentifyUser(user, callerScope),
+        records,
+        total,
+    };
 }
 
 export async function listScaleSessions({
     callerScope,
+    auditContext,
     userId,
     scaleCode,
     from,
@@ -145,7 +193,15 @@ export async function listScaleSessions({
 }) {
     requireCallerScope(callerScope);
     const user = await findScopedUser(userId, callerScope);
-    if (!user) return null;
+    if (!user) {
+        await auditIfRequested(auditContext, {
+            action: AUDIT_ACTIONS.READ_SCALE_SESSIONS,
+            resource: 'scale-sessions',
+            subjectIds: [userId],
+            outcome: 'REFUSED',
+        });
+        return null;
+    }
 
     const scale = scaleCode
         ? await prisma.scale.findUnique({
@@ -154,7 +210,17 @@ export async function listScaleSessions({
           })
         : null;
     if (scaleCode && !scale) {
-        return { user: deidentifyUser(user, callerScope), unknownScale: true };
+        await auditIfRequested(auditContext, {
+            action: AUDIT_ACTIONS.READ_SCALE_SESSIONS,
+            resource: 'scale-sessions',
+            subjectIds: [user.userId],
+            outcome: 'REFUSED',
+        });
+        return {
+            canonicalUserId: user.userId,
+            user: deidentifyUser(user, callerScope),
+            unknownScale: true,
+        };
     }
 
     const sessions = await prisma.scaleSession.findMany({
@@ -192,7 +258,15 @@ export async function listScaleSessions({
         },
     });
 
+    await auditIfRequested(auditContext, {
+        action: AUDIT_ACTIONS.READ_SCALE_SESSIONS,
+        resource: 'scale-sessions',
+        subjectIds: [user.userId],
+        outcome: 'SERVED',
+    });
+
     return {
+        canonicalUserId: user.userId,
         user: deidentifyUser(user, callerScope),
         records: sessions.map(({ scale, answers, ...session }) => {
             const record = {

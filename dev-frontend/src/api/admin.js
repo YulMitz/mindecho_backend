@@ -1,4 +1,4 @@
-import { get } from './client.js';
+import { get, patch, post } from './client.js';
 
 const BASE_URL = import.meta.env.VITE_API_BASE || '/dev-api';
 
@@ -42,6 +42,34 @@ export function getUserScaleSessions(userId, filters = {}) {
 export function getScales() {
     return get('/admin/scales');
 }
+
+export const getApplications = (state = '') =>
+    get(`/admin/applications${queryString({ state })}`);
+export const approveApplication = (applicationId) =>
+    post(
+        `/admin/applications/${encodeURIComponent(applicationId)}/approve`,
+        {}
+    );
+export const rejectApplication = (applicationId, reason) =>
+    post(`/admin/applications/${encodeURIComponent(applicationId)}/reject`, {
+        reason,
+    });
+export const getOrganizations = () => get('/admin/organizations');
+export const createOrganization = (organization) =>
+    post('/admin/organizations', organization);
+export const rotateJoinCode = (organizationId) =>
+    post(
+        `/admin/organizations/${encodeURIComponent(organizationId)}/rotate-join-code`,
+        {}
+    );
+export const assignUserOrganization = (userId, organizationId) =>
+    patch(`/admin/users/${encodeURIComponent(userId)}/organization`, {
+        organizationId,
+    });
+export const bulkAssignUserOrganizations = (assignments) =>
+    post('/admin/users/organization-assignments', { assignments });
+export const getAuditLog = (filters = {}) =>
+    get(`/admin/audit-log${queryString(filters)}`);
 
 function filenameFromDisposition(disposition, fallback) {
     if (!disposition) return fallback;

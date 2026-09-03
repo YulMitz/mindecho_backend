@@ -12,6 +12,8 @@ model StaffAccount {
   isActive       Boolean             @default(true) @map("is_active")
   organizationId String              @map("organization_id")
   organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  applicationId  String?             @unique @map("application_id")
+  application    PractitionerApplication? @relation(fields: [applicationId], references: [id], onDelete: Restrict)
   refreshTokens  StaffRefreshToken[]
   createdAt      DateTime            @default(now()) @map("created_at")
   updatedAt      DateTime            @updatedAt @map("updated_at")

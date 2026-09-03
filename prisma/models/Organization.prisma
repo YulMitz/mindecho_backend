@@ -3,12 +3,15 @@ model Organization {
   name      String
   type      String
   code      String   @unique
+  joinCode  String   @unique @map("join_code")
   isActive  Boolean  @default(true) @map("is_active")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  users         User[]
-  staffAccounts StaffAccount[]
+  users                    User[]
+  staffAccounts            StaffAccount[]
+  practitionerApplications PractitionerApplication[]
+  actorAuditLogs           AuditLog[]                @relation("AuditActorOrganization")
 
   @@map("organizations")
 }
