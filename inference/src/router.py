@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import time
 
 from fastapi import APIRouter, HTTPException
 
@@ -8,6 +9,8 @@ from .models import GenerateRequest, GenerateResponse
 from .prompts import get_system_prompt
 from .knowledge import pick_knowledge
 from .provider_errors import normalize_provider_error
+from .request_context import get_request_id
+from . import metrics
 from . import providers
 
 logger = logging.getLogger(__name__)
@@ -99,15 +102,38 @@ logger.info(
 @router.post("/generate", response_model=GenerateResponse)
 async def generate(req: GenerateRequest) -> GenerateResponse:
     history = [{"role": m.role, "content": m.content} for m in req.conversation_history]
+    rid = get_request_id()
+    logger.info(
+        "generate request received [request_id=%s] session=%s chatbot_type=%s provider=%s",
+        rid,
+        req.session_id,
+        req.chatbot_type,
+        req.provider,
+    )
 
     # Single semaphore acquire wraps the entire request — Step 1 selector and
     # Step 2 generation share one slot. `async with` guarantees the permit is
     # released even on exceptions raised from either step.
-    async with _llm_semaphore:
+    #
+    # Instrumentation (spec 2.6): measure time spent waiting for the permit so
+    # "slow because queued" is distinguishable from "slow because the provider
+    # is slow". The waiting gauge is incremented before the (potentially
+    # blocking) acquire and decremented once the permit is held.
+    metrics.inference_semaphore_waiting.inc()
+    _wait_started = time.perf_counter()
+    try:
+        await _llm_semaphore.acquire()
+    finally:
+        metrics.inference_semaphore_waiting.dec()
+        metrics.inference_semaphore_wait_seconds.observe(
+            time.perf_counter() - _wait_started
+        )
+    try:
         # Step 1: knowledge selection (skipped for INITIAL mode — no corpus)
         knowledge_context = ""
         selector_warning: dict | None = None
         if req.chatbot_type in THERAPY_MODES:
+            _sel_started = time.perf_counter()
             try:
                 knowledge_context = await pick_knowledge(
                     chatbot_type=req.chatbot_type,
@@ -115,7 +141,13 @@ async def generate(req: GenerateRequest) -> GenerateResponse:
                     message=req.message,
                     provider=req.provider,
                 )
+                metrics.llm_provider_calls_total.labels(
+                    provider=req.provider, phase="knowledge_selection", outcome="success"
+                ).inc()
             except Exception as e:
+                metrics.llm_provider_calls_total.labels(
+                    provider=req.provider, phase="knowledge_selection", outcome="error"
+                ).inc()
                 # Selector failures are non-blocking: we continue generation
                 # without RAG context. But we still want them to be visible.
                 # Log the normalized error as structured `extra` and surface
@@ -129,10 +161,15 @@ async def generate(req: GenerateRequest) -> GenerateResponse:
                     phase="knowledge_selection",
                 )
                 logger.warning(
-                    "Knowledge selection failed (non-blocking): %s",
+                    "Knowledge selection failed (non-blocking) [request_id=%s]: %s",
+                    rid,
                     selector_warning.get("message"),
                     extra={"provider_error": selector_warning},
                 )
+            finally:
+                metrics.llm_call_duration_seconds.labels(
+                    provider=req.provider, phase="knowledge_selection"
+                ).observe(time.perf_counter() - _sel_started)
 
         # Build system prompt with optional knowledge context appended.
         # We keep base_system_prompt and reference_knowledge_text as separate
@@ -155,6 +192,7 @@ async def generate(req: GenerateRequest) -> GenerateResponse:
         )
 
         # Step 2: therapy response generation
+        _gen_started = time.perf_counter()
         try:
             if req.provider == "ANTHROPIC":
                 anthropic_system = _build_anthropic_system(
@@ -163,7 +201,16 @@ async def generate(req: GenerateRequest) -> GenerateResponse:
                 result = await providers.anthropic.generate(anthropic_system, history, req.message)
             else:
                 result = await providers.gemini.generate(system_prompt, history, req.message)
+            metrics.llm_provider_calls_total.labels(
+                provider=req.provider, phase="generation", outcome="success"
+            ).inc()
+            # Anthropic prompt-cache observability (spec 2.7): read hit/miss
+            # from the provider usage fields without changing the cache config.
+            metrics.record_prompt_cache_from_usage(result.get("usage"))
         except Exception as e:
+            metrics.llm_provider_calls_total.labels(
+                provider=req.provider, phase="generation", outcome="error"
+            ).inc()
             normalized = normalize_provider_error(
                 e,
                 provider=req.provider,
@@ -171,7 +218,8 @@ async def generate(req: GenerateRequest) -> GenerateResponse:
                 phase="generation",
             )
             logger.error(
-                "Provider generation failed: %s",
+                "Provider generation failed [request_id=%s]: %s",
+                rid,
                 normalized.get("message"),
                 extra={"provider_error": normalized},
             )
@@ -179,6 +227,14 @@ async def generate(req: GenerateRequest) -> GenerateResponse:
             # metadata across the service boundary instead of losing it to
             # `str(e)`. See design.md Decision 2.
             raise HTTPException(status_code=502, detail=normalized)
+        finally:
+            metrics.llm_call_duration_seconds.labels(
+                provider=req.provider, phase="generation"
+            ).observe(time.perf_counter() - _gen_started)
+    finally:
+        # Release the concurrency permit acquired above, even on exceptions
+        # raised from either pipeline step.
+        _llm_semaphore.release()
 
     return GenerateResponse(
         text=result["text"],

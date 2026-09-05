@@ -77,7 +77,7 @@ export const getSessionRoundCount = async (sessionId) => {
   });
 };
 
-export const sendMessage = async (sessionId, userId, message) => {
+export const sendMessage = async (sessionId, userId, message, requestId = undefined) => {
   const session = await prisma.chatSession.findFirst({
     where: { id: sessionId, userId, isActive: true },
   });
@@ -88,7 +88,8 @@ export const sendMessage = async (sessionId, userId, message) => {
     session.sessionId,
     session.chatbotType,
     message,
-    session.provider
+    session.provider,
+    requestId
   );
 
   // For INITIAL mode: strip the hidden mode marker before storing and returning,

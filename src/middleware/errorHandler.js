@@ -28,6 +28,7 @@ const buildProviderErrorContext = (err) => {
     };
     if (err.sessionId) ctx.sessionId = err.sessionId;
     if (err.userMessageHash) ctx.userMessageHash = err.userMessageHash;
+    if (err.requestId) ctx.requestId = err.requestId;
     if (err.safeMessage) ctx.safeMessage = err.safeMessage;
     return ctx;
 };
@@ -36,10 +37,15 @@ export const errorHandler = (err, req, res, next) => {
     // eslint-disable-next-line no-unused-vars
     const status = err?.status || err?.statusCode || 500;
 
+    // Correlation id for this request: the middleware-assigned id is the
+    // authoritative source; fall back to any id carried on a typed error.
+    const requestId = req?.requestId || err?.requestId || null;
+
     // Always log -- file/Docker capture this.
     // eslint-disable-next-line no-console
     console.error(
-        `[error] ${req.method} ${req.originalUrl || req.url} → ${status}`,
+        `[error] ${req.method} ${req.originalUrl || req.url} → ${status}` +
+            (requestId ? ` [req ${requestId}]` : ''),
         err?.stack || err?.message || err,
     );
 
@@ -49,6 +55,7 @@ export const errorHandler = (err, req, res, next) => {
             userId: req.user?.userId || req.user?.id || null,
             ip: req.ip,
         };
+        if (requestId) baseContext.requestId = requestId;
 
         // Fire-and-forget; alerter is internally safe.
         discordAlert({
@@ -68,10 +75,16 @@ export const errorHandler = (err, req, res, next) => {
         ? (err.safeMessage || 'The AI provider is temporarily unavailable. Please try again shortly.')
         : (status >= 500 ? 'Something went wrong!' : err?.message || 'Request failed');
 
-    res.status(status).json({
+    const responseBody = {
         message: clientMessage,
         error: process.env.NODE_ENV === 'production' ? {} : err?.stack,
-    });
+    };
+    // Include the correlation id in every error body so a client bug report
+    // can be tied back to server-side logs and metrics (spec: "Correlation
+    // id is returned to the client").
+    if (requestId) responseBody.requestId = requestId;
+
+    res.status(status).json(responseBody);
 };
 
 export default errorHandler;

@@ -5,7 +5,13 @@ from ..retry_utils import call_with_retry
 
 _api_key = os.environ.get("ANTHROPIC_API_KEY")
 _model = os.environ.get("ANTHROPIC_MODEL_NAME", "claude-haiku-4-5-20251001")
-_client = anthropic.AsyncAnthropic(api_key=_api_key)
+# Optional base-url override. In the load harness the test compose points this
+# at the mock provider (Anthropic Messages API contract) so requests traverse
+# the REAL inference request path — semaphore, retry, cancel, metrics,
+# correlation id — with only the outbound provider HTTP swapped out. Unset in
+# dev/prod, so the live Anthropic endpoint is used. See tests/load/README.md.
+_base_url = os.environ.get("ANTHROPIC_BASE_URL") or None
+_client = anthropic.AsyncAnthropic(api_key=_api_key, base_url=_base_url)
 
 
 def get_model_name() -> str:
@@ -36,7 +42,8 @@ async def generate(
             max_tokens=1000,
             system=system_prompt,
             messages=messages,
-        )
+        ),
+        provider="ANTHROPIC",
     )
 
     # Base usage; preserve historical input/output fields verbatim.
