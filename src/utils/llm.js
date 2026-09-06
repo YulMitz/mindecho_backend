@@ -4,6 +4,7 @@ dotenv.config();
 import crypto from 'node:crypto';
 import prisma from '../config/database.js';
 import { discordAlert } from './alert.js';
+import { chatUserMessagesPersistedTotal, chatModelMessagesPersistedTotal } from '../middleware/metrics.js';
 
 const INFERENCE_SERVICE_URL = process.env.INFERENCE_SERVICE_URL || 'http://localhost:6001';
 
@@ -44,6 +45,7 @@ export class InferenceProviderError extends Error {
         this.retryable = fields.retryable ?? false;
         this.sessionId = fields.sessionId || null;
         this.userMessageHash = fields.userMessageHash || null;
+        this.requestId = fields.requestId || null;
         this.safeMessage = fields.safeMessage || DEFAULT_INFERENCE_ERROR_MESSAGE;
     }
 }
@@ -96,7 +98,7 @@ export const hashUserMessage = (text) => {
  * and malformed/non-JSON bodies. Always returns an InferenceProviderError
  * with at least the upstream HTTP status preserved.
  */
-const buildInferenceError = ({ inferenceStatus, body, sessionId, userMessageHash }) => {
+const buildInferenceError = ({ inferenceStatus, body, sessionId, userMessageHash, requestId }) => {
     const detail = body && typeof body === 'object' ? body.detail : undefined;
 
     if (detail && typeof detail === 'object' && detail.error_type === 'llm_provider_error') {
@@ -112,6 +114,7 @@ const buildInferenceError = ({ inferenceStatus, body, sessionId, userMessageHash
             retryable: !!detail.retryable,
             sessionId,
             userMessageHash,
+            requestId,
         });
     }
 
@@ -121,6 +124,7 @@ const buildInferenceError = ({ inferenceStatus, body, sessionId, userMessageHash
         status: safeStatus >= 500 ? 502 : 502, // always normalize to 502 upstream
         sessionId,
         userMessageHash,
+        requestId,
     });
 };
 
@@ -173,7 +177,7 @@ const SELECTOR_WARNING_TEXT = {
 const selectorWarningSummary = (category) =>
     SELECTOR_WARNING_TEXT[category] || SELECTOR_WARNING_TEXT.unknown;
 
-export const generateResponse = async (sessionId, chatbotType, text, provider = 'GEMINI') => {
+export const generateResponse = async (sessionId, chatbotType, text, provider = 'GEMINI', requestId = undefined) => {
   try {
     // Get session info to check last activity
     const session = await prisma.chatSession.findUnique({
@@ -239,6 +243,10 @@ export const generateResponse = async (sessionId, chatbotType, text, provider = 
         content: text,
       }
     });
+    // WRITE #1 succeeded. Count the USER persist; the orphan count is the
+    // difference between this and the MODEL persist counter (spec: "Orphans
+    // are measurable").
+    chatUserMessagesPersistedTotal.inc();
 
     // Call the Python inference service
     const inferenceBody = {
@@ -259,7 +267,14 @@ export const generateResponse = async (sessionId, chatbotType, text, provider = 
     try {
       inferenceResponse = await fetch(`${INFERENCE_SERVICE_URL}/generate`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          // Propagate the correlation id so the inference service can bind it
+          // to its request-scoped logs (spec: "Correlation id reaches the
+          // inference service"). Omitted entirely when absent so legacy
+          // callers keep byte-identical request shapes.
+          ...(requestId ? { 'X-Request-Id': requestId } : {}),
+        },
         body: JSON.stringify(inferenceBody),
       });
     } catch (fetchErr) {
@@ -274,6 +289,7 @@ export const generateResponse = async (sessionId, chatbotType, text, provider = 
         retryable: true,
         sessionId,
         userMessageHash,
+        requestId,
       });
     }
 
@@ -284,6 +300,7 @@ export const generateResponse = async (sessionId, chatbotType, text, provider = 
         body: errorBody,
         sessionId,
         userMessageHash,
+        requestId,
       });
     }
 
@@ -417,6 +434,9 @@ export const storeResponse = async (
         metadata,
       }
     });
+    // WRITE #2 succeeded. Count the MODEL persist (spec 2.4 / "Orphans are
+    // measurable"): user_persisted - model_persisted is the orphan delta.
+    chatModelMessagesPersistedTotal.inc();
 
     // Update session timestamp for activity tracking
     await prisma.chatSession.update({

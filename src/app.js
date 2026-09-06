@@ -17,11 +17,17 @@ import healthRoute from './routes/health.js';
 import adminRoute from './routes/admin.js';
 // import analysisRoute from './routes/analysis.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import requestId from './middleware/requestId.js';
+import { renderMetrics, metricsContentType } from './middleware/metrics.js';
 import path from 'path';
 
 const app = express();
 
 app.set('trust proxy', 1); // Trust first proxy for secure headers
+
+// Correlation id: assign/adopt X-Request-Id before anything else so every
+// downstream log line, error body, and outbound inference call can carry it.
+app.use(requestId);
 
 // Security middleware
 /*
@@ -87,6 +93,19 @@ app.get('/api/alive', (req, res) => {
 // Test api intentional error for alert testing
 app.get('/api/_debug/boom', (req, res, next) => {
     next(new Error('intentional boom for alert test'));
+});
+
+// Internal-only Prometheus metrics endpoint. Deliberately mounted OUTSIDE
+// the `/api/` path so the public nginx `/api/` location cannot proxy to it
+// (spec: "Metrics endpoint is not publicly routable"). Scrape topology is an
+// ops follow-up; this route only guarantees the surface exists internally.
+app.get('/metrics', async (req, res) => {
+    try {
+        res.set('Content-Type', metricsContentType);
+        res.end(await renderMetrics());
+    } catch (err) {
+        res.status(500).end(String(err?.message || err));
+    }
 });
 
 // Error handling middleware (logs + Discord alert for 5xx via src/utils/alert.js)

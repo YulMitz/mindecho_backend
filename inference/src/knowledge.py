@@ -181,6 +181,9 @@ async def _call_gemini_selection(system: str, user: str, max_tokens: int) -> str
 
     api_key = os.environ.get("GEMINI_API_KEY")
     client = genai.Client(api_key=api_key)
+    # Pass provider so transient-retry attempts increment
+    # llm_provider_retries_total{provider="GEMINI"} (spec 2.6); otherwise the
+    # selector's retries are invisible in the metrics.
     response = await call_with_retry(
         lambda: client.aio.models.generate_content(
             model=SELECTION_MODEL_GEMINI,
@@ -190,7 +193,8 @@ async def _call_gemini_selection(system: str, user: str, max_tokens: int) -> str
                 temperature=0.0,
                 max_output_tokens=max_tokens,
             ),
-        )
+        ),
+        provider="GEMINI",
     )
     return response.text or ""
 
@@ -199,14 +203,21 @@ async def _call_anthropic_selection(system: str, user: str, max_tokens: int) -> 
     import anthropic
 
     api_key = os.environ.get("ANTHROPIC_API_KEY")
-    client = anthropic.AsyncAnthropic(api_key=api_key)
+    # Honour the same optional base-url override as the generation client
+    # (inference/src/providers/anthropic.py) so the load harness routes the
+    # knowledge-selection provider call through the mock too. Unset in dev/prod.
+    base_url = os.environ.get("ANTHROPIC_BASE_URL") or None
+    client = anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url)
+    # Pass provider so retry attempts are counted under
+    # llm_provider_retries_total{provider="ANTHROPIC"} (spec 2.6).
     response = await call_with_retry(
         lambda: client.messages.create(
             model=SELECTION_MODEL_ANTHROPIC,
             max_tokens=max_tokens,
             system=system,
             messages=[{"role": "user", "content": user}],
-        )
+        ),
+        provider="ANTHROPIC",
     )
     return response.content[0].text
 
@@ -262,18 +273,27 @@ async def pick_knowledge(
         f"User's latest message: {message}"
     )
 
+    # The provider selection call is allowed to raise: the router wraps
+    # pick_knowledge in a try/except that records the error metric + emits a
+    # selector_warning and then continues generation without RAG context
+    # (non-blocking). Swallowing the exception here would make the router
+    # record the failed selector call as outcome="success", retries=0 — the
+    # exact bug in reviewer finding 1. So the provider call is NOT caught here.
+    raw = await _call_selection_llm(
+        selection_system, selection_user, provider, SELECTION_MAX_TOKENS
+    )
+
+    # Parsing the model's reply, by contrast, is a benign "no selection"
+    # outcome (the call succeeded; the model just didn't return a usable JSON
+    # array). That stays local and returns "" rather than raising.
     selected_names: list[str] = []
     try:
-        raw = await _call_selection_llm(
-            selection_system, selection_user, provider, SELECTION_MAX_TOKENS
-        )
-        # Extract JSON array from response (model may wrap it in markdown)
         match = re.search(r"\[.*?\]", raw, re.DOTALL)
         if match:
             import json
             selected_names = json.loads(match.group())
     except Exception as e:
-        logger.warning(f"Knowledge selection failed: {e}")
+        logger.warning(f"Knowledge selection parse failed (non-fatal): {e}")
         return ""
 
     if not selected_names:

@@ -76,10 +76,25 @@ def _is_transient(exc: BaseException) -> bool:
     return status in _TRANSIENT_STATUSES
 
 
+def _retry_reason(exc: BaseException) -> str:
+    """Classify a transient exception into a small, bounded reason label.
+
+    Bounded vocabulary keeps `llm_provider_retries_total{reason}` cardinality
+    fixed: rate_limit (429), server_error (5xx), or network (connection/timeout).
+    """
+    status = _extract_status(exc)
+    if status == 429:
+        return "rate_limit"
+    if isinstance(status, int) and 500 <= status <= 599:
+        return "server_error"
+    return "network"
+
+
 def llm_retry(
     attempts: int = DEFAULT_ATTEMPTS,
     wait_initial: float = DEFAULT_WAIT_INITIAL,
     wait_max: float = DEFAULT_WAIT_MAX,
+    provider: str | None = None,
 ) -> AsyncRetrying:
     """Build an AsyncRetrying configured for transient LLM API failures.
 
@@ -87,12 +102,32 @@ def llm_retry(
         async for attempt in llm_retry():
             with attempt:
                 return await provider_call(...)
+
+    When `provider` is given, each retry increments
+    `llm_provider_retries_total{provider,reason}` (spec 2.6). Metric recording
+    is best-effort and never affects the retry decision.
     """
+
+    def _before_sleep(retry_state) -> None:
+        before_sleep_log(logger, logging.WARNING)(retry_state)
+        if provider is None:
+            return
+        try:
+            from . import metrics  # lazy to keep this helper import-light
+
+            exc = retry_state.outcome.exception() if retry_state.outcome else None
+            reason = _retry_reason(exc) if exc is not None else "network"
+            metrics.llm_provider_retries_total.labels(
+                provider=provider, reason=reason
+            ).inc()
+        except Exception:  # pragma: no cover — observability must not break retries
+            pass
+
     return AsyncRetrying(
         stop=stop_after_attempt(attempts),
         wait=wait_exponential(multiplier=wait_initial, max=wait_max),
         retry=retry_if_exception(_is_transient),
-        before_sleep=before_sleep_log(logger, logging.WARNING),
+        before_sleep=_before_sleep,
         reraise=True,
     )
 

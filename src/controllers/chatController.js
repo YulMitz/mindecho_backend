@@ -7,6 +7,31 @@ import {
     normalizeProvider,
     isValidChatbotType,
 } from '../services/chatService.js';
+import {
+    chatMessagesSubmittedTotal,
+    chatMessagesCompletedTotal,
+    chatE2eLatencySeconds,
+} from '../middleware/metrics.js';
+
+/**
+ * Map a thrown error to exactly one terminal outcome from the closed set.
+ * Only outcomes reachable in this instrumentation slice are produced here;
+ * timeout/overloaded/duplicate/client_disconnected become reachable when
+ * sections 4–5 land and are added at those call sites.
+ */
+export const outcomeForError = (error) => {
+    const status = error?.status || error?.statusCode;
+    if (status === 504) return 'timeout';
+    if (status === 503) return 'overloaded';
+    // Only a *typed* provider error is a provider_error outcome. A bare 5xx
+    // (a DB failure, a programming bug, any un-typed internal fault) must NOT
+    // be attributed to the provider — that pollutes provider_error and breaks
+    // the closed-outcome semantics. Untyped 5xx → internal_error.
+    if (error?.code === 'LLM_PROVIDER_ERROR') {
+        return 'provider_error';
+    }
+    return 'internal_error';
+};
 
 /*
     Create a new chat session.
@@ -83,21 +108,36 @@ export const listChatSessions = async (req, res) => {
     Body: { message }
 */
 export const sendSessionMessage = async (req, res, next) => {
+    const { message } = req.body;
+    const userId = req.user?.userId;
+
+    if (!userId) {
+        return res.status(400).json({ message: 'Missing userId.' });
+    }
+
+    if (!message) {
+        return res.status(400).json({ message: 'Missing message.' });
+    }
+
+    // Submission is now "accepted" (validation passed). Count exactly once
+    // here and guarantee exactly one completed increment on every exit path
+    // below (spec: "Submitted and completed counts reconcile"). The
+    // `idempotent` label is "false" until section 5 introduces clientMessageId.
+    const idempotent = req.body?.clientMessageId ? 'true' : 'false';
+    chatMessagesSubmittedTotal.inc({ idempotent });
+    const endLatencyTimer = chatE2eLatencySeconds.startTimer();
+    let outcome = 'internal_error';
+
     try {
-        const { message } = req.body;
-        const userId = req.user?.userId;
-
-        if (!userId) {
-            return res.status(400).json({ message: 'Missing userId.' });
-        }
-
-        if (!message) {
-            return res.status(400).json({ message: 'Missing message.' });
-        }
-
-        const result = await sendMessage(req.params.id, userId, message);
+        const result = await sendMessage(req.params.id, userId, message, req.requestId);
 
         if (!result) {
+            // Session not found: the submission is accounted, but no pipeline
+            // work happened. Treat as internal_error for reconciliation (a
+            // 404 is not a provider/timeout/overload condition).
+            outcome = 'internal_error';
+            chatMessagesCompletedTotal.inc({ outcome });
+            endLatencyTimer();
             return res.status(404).json({ message: 'Session not found.' });
         }
 
@@ -111,9 +151,16 @@ export const sendSessionMessage = async (req, res, next) => {
             responseBody.initialMode = result.initialMeta;
         }
 
-        res.status(200).json(responseBody);
+        outcome = 'delivered';
+        chatMessagesCompletedTotal.inc({ outcome });
+        endLatencyTimer();
+        return res.status(200).json(responseBody);
     } catch (error) {
         console.error('sendSessionMessage error:', error);
+
+        outcome = outcomeForError(error);
+        chatMessagesCompletedTotal.inc({ outcome });
+        endLatencyTimer();
 
         // Typed inference/provider failures (status >= 500): forward to the
         // centralized Express error handler so it can dispatch a Discord
@@ -129,7 +176,7 @@ export const sendSessionMessage = async (req, res, next) => {
         // Preserve existing 4xx behavior for validation/not-found errors and
         // the explicit 429 rate-limit signal from upstream services.
         const statusCode = status === 429 ? 429 : 400;
-        res.status(statusCode).json({ message: error.message });
+        return res.status(statusCode).json({ message: error.message });
     }
 };
 

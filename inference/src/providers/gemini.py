@@ -45,7 +45,7 @@ async def generate(
         )
         return chat.send_message(message)
 
-    response = await call_with_retry(_attempt)
+    response = await call_with_retry(_attempt, provider="GEMINI")
 
     return {
         "text": response.text,
