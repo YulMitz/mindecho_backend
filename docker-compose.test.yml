@@ -81,6 +81,14 @@ services:
       ANTHROPIC_API_KEY: "test-not-a-real-key"
       GEMINI_API_KEY: "test-not-a-real-key"
       MAX_CONCURRENT_LLM_CALLS: "${MAX_CONCURRENT_LLM_CALLS:-20}"
+      # Number of uvicorn worker PROCESSES (main.py reads INFERENCE_WORKERS,
+      # default 4). Each worker owns an INDEPENDENT Semaphore(MAX_CONCURRENT_LLM_CALLS),
+      # so effective admission capacity is workers x MAX_CONCURRENT_LLM_CALLS. Pin
+      # this to 1 for the section-4.6 permit-leak probe so aggregate capacity is a
+      # single, observable N and a leaked permit is detectable (see
+      # tests/load/baselines/2026-09-06-timeout.md). Default 4 keeps prod-like
+      # behaviour for the S6/S7 scenarios themselves.
+      INFERENCE_WORKERS: "${INFERENCE_WORKERS:-4}"
     expose:
       - "6001"
     depends_on:
@@ -132,6 +140,11 @@ services:
       DEV_PORT: "3000"
       DATABASE_URL: "postgresql://mindecho_test:test_password_123@postgres:5432/mindecho_test?schema=public"
       INFERENCE_SERVICE_URL: "http://inference:6001"
+      # Inject the timeout budget into the backend container so a load run can
+      # exercise a specific budget (task 4.6). Defaults to 90000ms to match the
+      # production default; override per-run with a host env var, e.g.
+      #   INFERENCE_REQUEST_TIMEOUT_MS=30000 docker compose -f docker-compose.test.yml --profile load up -d
+      INFERENCE_REQUEST_TIMEOUT_MS: "${INFERENCE_REQUEST_TIMEOUT_MS:-90000}"
       JWT_SECRET: "load-test-secret"
       JWT_EXPIRE: "24h"
     command: >

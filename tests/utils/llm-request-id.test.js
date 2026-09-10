@@ -77,9 +77,16 @@ describe('correlation id propagation to inference (task 1.3)', () => {
         const rid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
         global.fetch = vi.fn(() => Promise.reject(new Error('ECONNREFUSED')));
 
+        // A transport-level failure reaching the inference service (DNS /
+        // ECONNREFUSED / connection reset) never reached an LLM provider and
+        // carries NO structured `detail.error_type === 'llm_provider_error'`.
+        // It must be typed as a non-provider InferenceInternalError
+        // (INFERENCE_INTERNAL_ERROR) so it does not pollute the provider_error
+        // metric or trip a provider Discord alert — while still carrying the
+        // propagated correlation id.
         await expect(
             generateResponse('sid-1', 'CBT', 'Hello', 'GEMINI', rid)
-        ).rejects.toMatchObject({ code: 'LLM_PROVIDER_ERROR', requestId: rid });
+        ).rejects.toMatchObject({ code: 'INFERENCE_INTERNAL_ERROR', requestId: rid });
     });
 });
 

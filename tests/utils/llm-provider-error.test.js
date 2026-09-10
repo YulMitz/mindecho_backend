@@ -36,6 +36,7 @@ vi.mock('../../src/utils/alert.js', () => ({
 import {
     generateResponse,
     InferenceProviderError,
+    InferenceInternalError,
     DEFAULT_INFERENCE_ERROR_MESSAGE,
     hashUserMessage,
 } from '../../src/utils/llm.js';
@@ -129,7 +130,7 @@ describe('generateResponse — inference error mapping', () => {
         }
     });
 
-    test('unstructured non-OK body still produces typed 502 error', async () => {
+    test('unstructured non-OK body → typed 502 INTERNAL error (not provider)', async () => {
         setSessionFound();
         global.fetch = vi.fn(() =>
             Promise.resolve({
@@ -139,17 +140,27 @@ describe('generateResponse — inference error mapping', () => {
             }),
         );
 
-        await expect(generateResponse('sid-1', 'CBT', 'hi', 'GEMINI')).rejects.toMatchObject({
-            name: 'InferenceProviderError',
-            code: 'LLM_PROVIDER_ERROR',
-            status: 502,
-            sessionId: 'sid-1',
-            safeMessage: DEFAULT_INFERENCE_ERROR_MESSAGE,
-        });
+        // No structured error_type ⇒ cannot be attributed to a provider.
+        let caught;
+        try {
+            await generateResponse('sid-1', 'CBT', 'hi', 'GEMINI');
+        } catch (err) {
+            caught = err;
+        }
+        expect(caught).toBeInstanceOf(InferenceInternalError);
+        expect(caught.code).toBe('INFERENCE_INTERNAL_ERROR');
+        expect(caught.status).toBe(502);
+        expect(caught.sessionId).toBe('sid-1');
+        expect(caught.safeMessage).toBe(DEFAULT_INFERENCE_ERROR_MESSAGE);
     });
 
-    test('fetch-level network failure becomes typed 502 with category=network', async () => {
+    test('fetch-level transport failure becomes typed 502 INTERNAL error (not provider)', async () => {
         setSessionFound();
+        // ECONNREFUSED / DNS / connection reset: the request never reached an
+        // LLM provider, so there is no structured llm_provider_error. It must
+        // NOT be classified as a provider error (would pollute provider_error
+        // metrics and trip a provider Discord alert) — it is an internal /
+        // upstream connectivity fault.
         global.fetch = vi.fn(() => Promise.reject(new Error('ECONNREFUSED')));
 
         let caught;
@@ -158,13 +169,13 @@ describe('generateResponse — inference error mapping', () => {
         } catch (err) {
             caught = err;
         }
-        expect(caught).toBeInstanceOf(InferenceProviderError);
-        expect(caught.code).toBe('LLM_PROVIDER_ERROR');
+        expect(caught).toBeInstanceOf(InferenceInternalError);
+        expect(caught).not.toBeInstanceOf(InferenceProviderError);
+        expect(caught.code).toBe('INFERENCE_INTERNAL_ERROR');
         expect(caught.status).toBe(502);
-        expect(caught.category).toBe('network');
-        expect(caught.retryable).toBe(true);
         expect(caught.provider).toBe('GEMINI');
         expect(caught.sessionId).toBe('sid-1');
+        expect(caught.safeMessage).toBe(DEFAULT_INFERENCE_ERROR_MESSAGE);
     });
 
     test('selector_warning in OK response triggers a Discord warn alert', async () => {

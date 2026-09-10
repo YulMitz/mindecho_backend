@@ -7,7 +7,7 @@ Users sometimes see the chatbot stop without a useful reply when Gemini or Anthr
 - Add typed, sanitized provider-error reporting in the Python inference service for both generation and knowledge-selection failures.
 - Preserve provider status/category metadata when translating inference failures back through Node.
 - Ensure failed chat replies surface as 5xx/502 server errors, not generic 400 client errors.
-- Send Discord alerts for provider failures with actionable context such as provider, model, HTTP status/code, phase, sessionId, userId, short user-message hash, and request path, without exposing API keys or full user message content.
+- Send Discord alerts for provider failures with actionable context such as provider, model, HTTP status/code, phase, sessionId, userId, short user-message hash, and request path, without exposing API keys or full user message content. (Accepted exceptions under Option B: the bounded `providerCode` field is a shape/length/known-prefix–filtered identifier; `phase` (truthy-only) and `providerStatusCode` (any non-nullish JSON) are forwarded verbatim without numeric/enum coercion — each carries an accepted residual, see `docs/provider-alert-context-sanitization.md`.)
 - Add regression tests for Gemini/Anthropic error shapes, inference HTTP errors, and the chat endpoint alert path.
 
 ## Capabilities

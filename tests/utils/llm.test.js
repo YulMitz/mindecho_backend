@@ -1,17 +1,24 @@
 import { vi, describe, test, expect, beforeEach } from 'vitest';
 
 // ─── Prisma mock ──────────────────────────────────────────────────────────────
-const prismaStubs = vi.hoisted(() => ({
-    chatSession: {
-        findUnique: vi.fn(),
-        update: vi.fn(),
-    },
-    message: {
-        count: vi.fn(),
-        create: vi.fn(),
-        findMany: vi.fn(),
-    },
-}));
+const prismaStubs = vi.hoisted(() => {
+    const stubs = {
+        chatSession: {
+            findUnique: vi.fn(),
+            update: vi.fn(),
+        },
+        message: {
+            count: vi.fn(),
+            create: vi.fn(),
+            findMany: vi.fn(),
+        },
+    };
+    // storeResponse now writes the MODEL row inside an interactive transaction
+    // (OpenSpec 4.5). Run the callback with the same stubs as the `tx` proxy so
+    // the existing create/update assertions below still observe the calls.
+    stubs.$transaction = vi.fn(async (cb) => cb(stubs));
+    return stubs;
+});
 
 vi.mock('../../prisma-client/index.js', () => ({
     PrismaClient: vi.fn(() => prismaStubs),
@@ -192,7 +199,7 @@ describe('generateResponse', () => {
         ]);
     });
 
-    test('throws InferenceProviderError (typed) on inference service error', async () => {
+    test('unstructured inference error → typed INTERNAL error, NOT provider_error', async () => {
         global.fetch = vi.fn(() =>
             Promise.resolve({
                 ok: false,
@@ -206,11 +213,13 @@ describe('generateResponse', () => {
         prismaStubs.message.findMany.mockResolvedValue([]);
         prismaStubs.message.create.mockResolvedValue({ id: 'm1' });
 
-        // After OpenSpec change `catch-errors-from-llm-providers`, inference
-        // failures are mapped to a typed 502 InferenceProviderError carrying
-        // a stable client-safe message instead of leaking provider strings.
+        // Reviewer finding 8: an unstructured non-2xx (no error_type) cannot be
+        // proven to be an LLM provider fault — it may be an internal FastAPI
+        // error before any provider call. It must be typed as a distinct
+        // internal error (code INFERENCE_INTERNAL_ERROR) so it is classified as
+        // internal_error, not provider_error.
         await expect(generateResponse('sid-1', 'CBT', 'hi', 'GEMINI')).rejects.toMatchObject({
-            code: 'LLM_PROVIDER_ERROR',
+            code: 'INFERENCE_INTERNAL_ERROR',
             status: 502,
         });
     });

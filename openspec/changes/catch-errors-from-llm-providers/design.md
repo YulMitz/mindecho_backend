@@ -27,7 +27,7 @@ Current gaps:
 - Alert Discord for generation failures that prevent a reply.
 - Log and send Discord warning alerts for selector/knowledge failures while still allowing the final chat reply to continue without knowledge context.
 - Return a client-safe 502 response for provider/inference failures so the iOS app can show a stable retry message.
-- Avoid leaking API keys, authorization headers, complete prompts, full user messages, or raw provider payloads into Discord.
+- Avoid leaking API keys, authorization headers, complete prompts, full user messages, or raw provider payloads into Discord. (The bounded `providerCode` field is an accepted Option-B exception — a shape/length/known-prefix–filtered short identifier that may still carry an unknown-prefix token. The `phase` and `providerStatusCode` fields on the Node provider-error path are a further accepted Option-B residual: a forger of the structured-error body can place a truthy value in `phase` or any non-nullish JSON value in `providerStatusCode` and it is serialized into the alert. See `docs/provider-alert-context-sanitization.md`.)
 
 **Non-Goals:**
 
@@ -101,7 +101,7 @@ Update `src/middleware/errorHandler.js` and/or `src/utils/alert.js` so typed err
 - short sanitized message
 - short hash of the user message for correlation without exposing message content
 
-Do not include full `conversation_history`, full user message text, auth headers, API keys, or raw provider response bodies.
+Do not include full `conversation_history`, full user message text, auth headers, API keys, or raw provider response bodies. (The `providerCode` field is bounded to a shape/length/known-prefix–filtered short identifier under Option B and carries an accepted residual for unknown-prefix tokens; `phase`/`providerStatusCode` on the provider-error path carry an accepted residual: `phase` uses `|| 'generation'` (only truthy values survive) and `providerStatusCode` uses `?? null` (every non-nullish value survives), neither numeric/enum-validated — see `docs/provider-alert-context-sanitization.md`.)
 
 **Why:** The reported symptom is no screenshots and unknown error code. The alert must capture the error code at the moment of failure.
 
