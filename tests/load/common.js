@@ -55,7 +55,7 @@ export function sessionForVU() {
 // A message endpoint path built from the seeded session id. When no explicit
 // sessionId is passed, uses the current VU's assigned session.
 export function messagesPath(sessionId) {
-    return `/api/chat/sessions/${sessionId || sessionForVU()}/messages`;
+    return `${BASE_URL}/api/chat/sessions/${sessionId || sessionForVU()}/messages`;
 }
 
 // RFC4122-ish v4 uuid using k6's crypto-free environment. Good enough for a

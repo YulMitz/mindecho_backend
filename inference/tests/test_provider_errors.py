@@ -251,7 +251,7 @@ _PROVIDER_CODE_LEAK_BLOBS = [
     # Multi-line / whitespace payloads (common when SDK echoes request body)
     "rate_limit_error\nAuthorization: Bearer sk-live_abc",
     "  rate limit exceeded for tier free  ",
-    # Overlong identifier (>64 chars)
+    # Overlong identifier (>40 chars — production rejects above _PROVIDER_CODE_MAX)
     "x" * 200,
     # Non-ASCII / unicode payload
     "錯誤：使用者輸入包含 Authorization Bearer token",
@@ -259,9 +259,16 @@ _PROVIDER_CODE_LEAK_BLOBS = [
 
 
 class TestProviderCodeSanitization(unittest.TestCase):
-    """Spec llm-provider-error-observability: provider_code MUST NOT leak
-    Authorization headers, bearer tokens, API keys, user-message text, or
-    any free-form provider-supplied payload into normalized output."""
+    """provider_code Option-B structural filter (see
+    docs/provider-alert-context-sanitization.md).
+
+    The filter drops non-identifier-shaped values (whitespace/newline/
+    punctuation/over-length) and values with a KNOWN secret/credential prefix,
+    so Authorization headers, bearer tokens, API keys, multi-line request
+    bodies, and prefixed keys cannot reach normalized output. It is NOT a
+    semantic secret detector: an unknown-prefix ≤40-char identifier-shaped token
+    (e.g. `hunter2`, `DIARY_ENTRY`) is an ACCEPTED RESIDUAL and passes through
+    verbatim (see test_unknown_prefix_identifier_is_accepted_residual)."""
 
     def test_safe_identifiers_are_preserved(self):
         cases = [
@@ -278,6 +285,34 @@ class TestProviderCodeSanitization(unittest.TestCase):
                 exc, provider="GEMINI", model="m", phase="generation"
             )
             self.assertEqual(out["provider_code"], expected, f"raw={raw!r}")
+
+    def test_whitespace_is_trimmed_then_internal_whitespace_rejected(self):
+        """Whitespace boundary (finding 2): leading/trailing whitespace is
+        stripped and the inner identifier accepted; INTERNAL whitespace is
+        rejected to None; whitespace-only trims to empty -> None."""
+        for raw in (" rate_limit_error ", "\trate_limit_error\n"):
+            exc = _FakeWithAttr("x", error_code=raw)
+            out = normalize_provider_error(
+                exc, provider="GEMINI", model="m", phase="generation"
+            )
+            self.assertEqual(out["provider_code"], "rate_limit_error", f"raw={raw!r}")
+        for raw in ("rate limit error", "rate_limit\nerror", "   "):
+            exc = _FakeWithAttr("x", error_code=raw)
+            out = normalize_provider_error(
+                exc, provider="GEMINI", model="m", phase="generation"
+            )
+            self.assertIsNone(out["provider_code"], f"raw={raw!r}")
+
+    def test_unknown_prefix_identifier_is_accepted_residual(self):
+        """Accepted residual (option B): a <=40-char identifier-shaped token with
+        an UNKNOWN prefix is NOT dropped, even if a human would call it secret /
+        user content. Documents the real contract boundary, not a bug."""
+        for raw in ("hunter2", "DIARY_ENTRY", "PROVIDER_CODE_LEAK_user_secret"):
+            exc = _FakeWithAttr("x", error_code=raw)
+            out = normalize_provider_error(
+                exc, provider="GEMINI", model="m", phase="generation"
+            )
+            self.assertEqual(out["provider_code"], raw, f"raw={raw!r}")
 
     def test_malicious_payloads_are_dropped_to_none_via_error_code(self):
         for blob in _PROVIDER_CODE_LEAK_BLOBS:
@@ -324,8 +359,13 @@ class TestProviderCodeSanitization(unittest.TestCase):
         )
         self.assertEqual(out["provider_code"], "rate_limit_error")
 
-    def test_provider_code_never_contains_secret_substrings(self):
-        """Final belt-and-braces: scan output for damning fragments."""
+    def test_known_leak_blobs_never_contribute_secret_substrings(self):
+        """Belt-and-braces for the KNOWN leak blobs only: every payload in
+        `_PROVIDER_CODE_LEAK_BLOBS` (auth headers, bearer tokens, multi-line
+        request bodies, over-length values) is dropped, so these damning
+        fragments never survive. This does NOT claim provider_code can never
+        contain any secret — an unknown-prefix identifier-shaped token is an
+        accepted residual (test_unknown_prefix_identifier_is_accepted_residual)."""
         for blob in _PROVIDER_CODE_LEAK_BLOBS:
             exc = _FakeWithAttr("x", error_code=blob)
             out = normalize_provider_error(

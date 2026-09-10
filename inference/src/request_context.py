@@ -147,3 +147,105 @@ def install_request_id_logging(*, ensure_handler: bool = True) -> None:
         root.addHandler(handler)
         if root.level == logging.NOTSET:
             root.setLevel(logging.INFO)
+
+
+# uvicorn's default logger names. These loggers install their OWN handlers with
+# `propagate = False`, so records emitted through them never reach the root
+# handler our formatter lives on. The record factory still stamps `request_id`
+# on every record, but uvicorn's default formatters don't reference it, so the
+# id is silently dropped from `uvicorn.error` / `uvicorn.access` lines (the
+# reviewer's `WARNING: server request-path event` with no id). We fix this by
+# (a) shipping a log_config that bakes `request_id` into uvicorn's formats, and
+# (b) a runtime reformatter for cases where uvicorn's handlers already exist.
+_UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
+
+
+def build_uvicorn_log_config() -> dict:
+    """Return a uvicorn `log_config` dict that renders `request_id`.
+
+    Derived from `uvicorn.config.LOGGING_CONFIG` so every uvicorn default
+    (level, access-log formatter class, handler wiring) is preserved; we only
+    inject `[request_id=%(request_id)s]` into the default + access formats and
+    attach the record factory via a filter-free default. Pass the result to
+    `uvicorn.run(..., log_config=build_uvicorn_log_config())`.
+    """
+    import copy
+
+    from uvicorn.config import LOGGING_CONFIG
+
+    config = copy.deepcopy(LOGGING_CONFIG)
+    formatters = config.get("formatters", {})
+
+    # Default (uvicorn.error / uvicorn): "%(levelprefix)s %(message)s"
+    default_fmt = formatters.get("default", {})
+    if "request_id" not in (default_fmt.get("fmt") or ""):
+        default_fmt["fmt"] = (
+            "%(levelprefix)s [request_id=%(request_id)s] %(message)s"
+        )
+
+    # Access: "%(levelprefix)s %(client_addr)s - \"%(request_line)s\" %(status_code)s"
+    access_fmt = formatters.get("access", {})
+    if "request_id" not in (access_fmt.get("fmt") or ""):
+        access_fmt["fmt"] = (
+            "%(levelprefix)s [request_id=%(request_id)s] %(client_addr)s - "
+            '"%(request_line)s" %(status_code)s'
+        )
+
+    return config
+
+
+def _inject_request_id_into_fmt(fmt: str) -> str:
+    """Return `fmt` rewritten so a rendered line carries the request id.
+
+    Handles both formatter shapes uvicorn ships:
+      - `uvicorn.error` / default: `"%(levelprefix)s %(message)s"` — contains
+        `%(message)s`, so we insert the id right before it.
+      - `uvicorn.access`: `'%(levelprefix)s %(client_addr)s - "%(request_line)s"
+        %(status_code)s'` — has NO `%(message)s`, so the old
+        `fmt.replace('%(message)s', ...)` was a no-op and access lines lost the
+        id entirely. Here we prepend the id token after the level prefix (or at
+        the very front when there is no level prefix) so every access line gets
+        it.
+    """
+    token = "[request_id=%(request_id)s]"
+    if "%(message)s" in fmt:
+        return fmt.replace("%(message)s", f"{token} %(message)s", 1)
+    if "%(levelprefix)s" in fmt:
+        return fmt.replace("%(levelprefix)s", f"%(levelprefix)s {token}", 1)
+    if "%(levelname)s" in fmt:
+        return fmt.replace("%(levelname)s", f"%(levelname)s {token}", 1)
+    # No known anchor: prepend so the id is at least present.
+    return f"{token} {fmt}"
+
+
+def install_uvicorn_request_id_logging() -> None:
+    """Rewrite already-installed uvicorn handler formatters to emit request_id.
+
+    Use this when uvicorn's loggers are configured out of our control (e.g. a
+    programmatic `uvicorn.run` in-process, or a reload/worker path, or an
+    external `uvicorn main:app` CLI that never received our log_config) so the
+    late, non-propagating `uvicorn.error` / `uvicorn.access` handlers still
+    render the correlation id. Idempotent: a format already containing
+    `request_id` is left untouched. Never raises.
+
+    Uses `_inject_request_id_into_fmt` so BOTH the error (`%(message)s`-bearing)
+    and access (no `%(message)s`) formats are rewritten — the previous
+    `fmt.replace('%(message)s', ...)` silently left the access format untouched
+    because uvicorn's default `AccessFormatter` fmt has no `%(message)s` token.
+    """
+    for name in _UVICORN_LOGGERS:
+        logger = logging.getLogger(name)
+        for handler in logger.handlers:
+            formatter = handler.formatter
+            fmt = getattr(formatter, "_fmt", None)
+            if formatter is None or not fmt or "request_id" in fmt:
+                continue
+            # Preserve the formatter subclass (uvicorn's AccessFormatter /
+            # DefaultFormatter apply colour codes); only rewrite the fmt string.
+            try:
+                new_fmt = _inject_request_id_into_fmt(fmt)
+                formatter._fmt = new_fmt
+                # Rebuild the compiled style so the new fmt takes effect.
+                formatter._style._fmt = new_fmt
+            except Exception:  # pragma: no cover — defensive only
+                continue

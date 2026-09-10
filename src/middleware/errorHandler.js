@@ -7,21 +7,27 @@
  * Plug in last: `app.use(errorHandler)`.
  */
 import { discordAlert } from '../utils/alert.js';
-import { sanitizeProviderCode } from '../utils/llm.js';
+import { sanitizeProviderCode, sanitizeProvider, sanitizeModel, sanitizeErrorCategory } from '../utils/llm.js';
 
 /**
  * Whitelisted fields lifted off a typed LLM/inference error onto the
- * Discord alert context. Anything not in this list (full prompts, raw
- * provider payloads, message content, auth headers) MUST stay out.
+ * Discord alert context. Full prompts, full conversation history, full user
+ * message content, and auth headers MUST stay out. The whitelisted
+ * `providerCode`, `phase`, and `providerStatusCode` fields are documented
+ * exceptions that may carry external values verbatim: only `providerCode` is
+ * bounded (shape/length/known-prefix–filtered). `phase` (truthy-only, via
+ * `|| 'generation'`) and `providerStatusCode` (every non-nullish JSON value,
+ * via `?? null`) are accepted unbounded/uncoerced residual — see
+ * `docs/provider-alert-context-sanitization.md`.
  */
 const buildProviderErrorContext = (err) => {
     if (!err || err.code !== 'LLM_PROVIDER_ERROR') return null;
     const ctx = {
         errorCode: err.code,
-        provider: err.provider || null,
-        model: err.model || null,
+        provider: sanitizeProvider(err.provider),
+        model: sanitizeModel(err.model),
         phase: err.phase || null,
-        category: err.category || null,
+        category: sanitizeErrorCategory(err.category),
         providerStatusCode: err.providerStatusCode ?? null,
         providerCode: sanitizeProviderCode(err.providerCode),
         retryable: !!err.retryable,
@@ -69,10 +75,13 @@ export const errorHandler = (err, req, res, next) => {
     if (res.headersSent) return next(err);
 
     // Typed LLM/inference errors expose a stable client-safe message via
-    // `safeMessage`; never echo provider internals to the API client.
-    const isProviderError = err?.code === 'LLM_PROVIDER_ERROR';
-    const clientMessage = isProviderError
-        ? (err.safeMessage || 'The AI provider is temporarily unavailable. Please try again shortly.')
+    // `safeMessage`; never echo provider internals to the API client. This
+    // covers provider errors (LLM_PROVIDER_ERROR) AND timeouts
+    // (INFERENCE_TIMEOUT, section 4) and internal upstream faults — any typed
+    // error carrying a `safeMessage` gets a stable client string instead of
+    // the generic "Something went wrong!".
+    const clientMessage = err?.safeMessage
+        ? err.safeMessage
         : (status >= 500 ? 'Something went wrong!' : err?.message || 'Request failed');
 
     const responseBody = {

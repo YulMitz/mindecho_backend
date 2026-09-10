@@ -224,5 +224,174 @@ class CardinalityGuardTests(unittest.TestCase):
         self.assertEqual(offending, [], f"leaky labels: {offending}")
 
 
+class MarkWorkerDeadTest(unittest.TestCase):
+    """Reviewer finding: `inference_semaphore_waiting` is a livesum gauge; under
+    multiprocess mode a worker that exits must have its per-PID gauge files
+    dropped via `multiprocess.mark_process_dead(pid)`, else a stale non-zero
+    waiting value lingers in the aggregated scrape. `metrics.mark_worker_dead`
+    is the shutdown hook that does this."""
+
+    def test_noop_when_multiproc_dir_unset(self):
+        # Single-process (dev/test): no PROMETHEUS_MULTIPROC_DIR → must be a
+        # silent no-op and never touch prometheus_client.multiprocess.
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PROMETHEUS_MULTIPROC_DIR", None)
+            with mock.patch(
+                "prometheus_client.multiprocess.mark_process_dead"
+            ) as mpd:
+                metrics.mark_worker_dead()
+                mpd.assert_not_called()
+
+    def test_marks_this_pid_dead_when_multiproc_dir_set(self):
+        with mock.patch.dict(
+            os.environ, {"PROMETHEUS_MULTIPROC_DIR": "/tmp/does-not-matter"}
+        ):
+            with mock.patch(
+                "prometheus_client.multiprocess.mark_process_dead"
+            ) as mpd:
+                metrics.mark_worker_dead()
+                mpd.assert_called_once_with(os.getpid())
+
+    def test_never_raises_on_internal_error(self):
+        with mock.patch.dict(
+            os.environ, {"PROMETHEUS_MULTIPROC_DIR": "/tmp/does-not-matter"}
+        ):
+            with mock.patch(
+                "prometheus_client.multiprocess.mark_process_dead",
+                side_effect=RuntimeError("boom"),
+            ):
+                # Must swallow — a shutdown hook cannot crash worker teardown.
+                metrics.mark_worker_dead()
+
+
+class SweepDeadWorkersSubprocessTest(unittest.TestCase):
+    """Reviewer blocker #4 (crash lifecycle): a worker killed by SIGKILL/OOM/
+    segfault never runs the graceful shutdown hook, so its
+    `gauge_livesum_<pid>.db` — and the stale `inference_semaphore_waiting`
+    value inside it — would pollute the aggregated multiprocess scrape forever.
+    `metrics.sweep_dead_workers()` is the crash-safe complement that removes
+    dead PIDs' gauge dbs at startup/scrape time.
+
+    These are REAL multiprocess regressions: they spawn actual child processes
+    that set the livesum gauge to 1 in a real PROMETHEUS_MULTIPROC_DIR, then
+    verify a graceful exit and a forced SIGKILL both end with a swept, zeroed
+    scrape — not a mock of mark_process_dead.
+    """
+
+    @staticmethod
+    def _scrape_waiting(mp_dir):
+        """Return the aggregated inference_semaphore_waiting value across all
+        per-PID db files in `mp_dir` (the value a /metrics scrape would show)."""
+        from prometheus_client import CollectorRegistry, multiprocess
+
+        registry = CollectorRegistry()
+        multiprocess.MultiProcessCollector(registry)
+        total = 0.0
+        for metric in registry.collect():
+            if metric.name == "inference_semaphore_waiting":
+                for sample in metric.samples:
+                    total += sample.value
+        return total
+
+    def _run_child(self, mp_dir, mode):
+        """Spawn a child that sets the livesum gauge to 1, then exits either
+        gracefully (calling mark_worker_dead) or via SIGKILL. Returns the child
+        PID after it has exited."""
+        import subprocess
+        import sys
+        import textwrap
+        import time
+
+        code = textwrap.dedent(
+            f"""
+            import os, sys, time, signal
+            os.environ["PROMETHEUS_MULTIPROC_DIR"] = {mp_dir!r}
+            sys.path.insert(0, {_INFERENCE_ROOT!r})
+            from src import metrics
+            metrics.inference_semaphore_waiting.inc()  # waiting -> 1
+            # Signal readiness by writing our pid to a file.
+            with open(os.path.join({mp_dir!r}, "child.pid"), "w") as fh:
+                fh.write(str(os.getpid()))
+            if {mode!r} == "graceful":
+                metrics.mark_worker_dead()
+                sys.exit(0)
+            else:
+                # Forced death: never run the shutdown hook.
+                time.sleep(30)
+            """
+        )
+        proc = subprocess.Popen([sys.executable, "-c", code])
+        pidfile = os.path.join(mp_dir, "child.pid")
+        # Wait for the child to signal readiness (gauge written).
+        for _ in range(100):
+            if os.path.exists(pidfile):
+                break
+            time.sleep(0.05)
+        child_pid = int(open(pidfile).read().strip())
+
+        if mode == "graceful":
+            proc.wait(timeout=10)
+        else:
+            proc.kill()  # SIGKILL — bypasses any cleanup
+            proc.wait(timeout=10)
+        # Give the OS a moment to reap so os.kill(pid, 0) reflects death.
+        for _ in range(100):
+            try:
+                os.kill(child_pid, 0)
+                time.sleep(0.02)
+            except OSError:
+                break
+        return child_pid
+
+    def test_forced_sigkill_leaves_stale_gauge_until_swept(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as mp_dir:
+            with mock.patch.dict(
+                os.environ, {"PROMETHEUS_MULTIPROC_DIR": mp_dir}
+            ):
+                child_pid = self._run_child(mp_dir, "forced")
+
+                # Before sweep: the dead worker's livesum contribution is still 1.
+                self.assertEqual(self._scrape_waiting(mp_dir), 1.0)
+                self.assertTrue(
+                    os.path.exists(
+                        os.path.join(mp_dir, f"gauge_livesum_{child_pid}.db")
+                    )
+                )
+
+                swept = metrics.sweep_dead_workers()
+                self.assertGreaterEqual(swept, 1)
+
+                # After sweep: the stale waiter is gone (gauge db removed).
+                self.assertFalse(
+                    os.path.exists(
+                        os.path.join(mp_dir, f"gauge_livesum_{child_pid}.db")
+                    )
+                )
+                self.assertEqual(self._scrape_waiting(mp_dir), 0.0)
+
+    def test_graceful_exit_zeroes_gauge_and_sweep_is_idempotent(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as mp_dir:
+            with mock.patch.dict(
+                os.environ, {"PROMETHEUS_MULTIPROC_DIR": mp_dir}
+            ):
+                self._run_child(mp_dir, "graceful")
+
+                # Graceful worker already ran mark_worker_dead() → no stale waiter.
+                self.assertEqual(self._scrape_waiting(mp_dir), 0.0)
+
+                # Sweep must be safe/idempotent even with nothing to remove.
+                metrics.sweep_dead_workers()
+                self.assertEqual(self._scrape_waiting(mp_dir), 0.0)
+
+    def test_sweep_noop_without_multiproc_dir(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PROMETHEUS_MULTIPROC_DIR", None)
+            self.assertEqual(metrics.sweep_dead_workers(), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

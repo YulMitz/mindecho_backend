@@ -25,7 +25,7 @@
 - [x] 4.1 Update `src/controllers/chatController.js` so `sendSessionMessage` accepts `next` and forwards typed 5xx provider/inference errors to Express error middleware instead of returning 400.
 - [x] 4.2 Preserve existing 4xx behavior for missing userId, missing message, invalid input, and missing session.
 - [x] 4.3 Update `src/middleware/errorHandler.js` to include whitelisted typed-error metadata in `discordAlert` context for provider failures, including short user-message hash when available.
-- [x] 4.4 Ensure alert context excludes API keys, auth headers, full prompts, full conversation history, and full user message content while retaining only the short hash for message correlation.
+- [x] 4.4 Ensure alert context excludes API keys, auth headers, full prompts, full conversation history, and full user message content while retaining only the short hash for message correlation. (Documented exceptions: the bounded `providerCode` identifier and the uncoerced `phase`/`providerStatusCode` values — see `docs/provider-alert-context-sanitization.md`.)
 - [x] 4.5 Add Vitest coverage for the chat controller/middleware path proving provider failures become 502/5xx and trigger Discord alert context in production-like env with the default safe client message.
 - [x] 4.6 Add/extend tests for `src/utils/alert.js` if formatting changes are needed for typed provider metadata.
 - [x] 4.7 Add or wire a non-blocking Discord warning path for knowledge-selection/RAG provider failures so selector degradation is visible even when final response generation succeeds.

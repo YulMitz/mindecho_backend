@@ -11,9 +11,12 @@ Returns the concatenated body content of selected files (capped at TOKEN_CAP).
 import os
 import re
 import logging
+import time
 import frontmatter
 
 from .retry_utils import call_with_retry
+from .provider_errors import normalize_provider_error
+from . import metrics
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +231,45 @@ async def _call_selection_llm(system: str, user: str, provider: str, max_tokens:
     return await _call_gemini_selection(system, user, max_tokens)
 
 
+# Phase label used for every knowledge-selector provider call (Step 0 summary
+# and Step 1 selection) so per-call outcome/duration is attributable in metrics.
+_KNOWLEDGE_PHASE = "knowledge_selection"
+
+
+async def _instrumented_selection_call(
+    system: str, user: str, provider: str, max_tokens: int
+) -> str:
+    """Run one selector provider call, recording its own outcome + duration.
+
+    Each ACTUAL provider call the selector makes (the Step-0 conversation
+    summary and the Step-1 file selection) is a distinct network round-trip and
+    must be counted independently: previously the router recorded a single
+    aggregate `knowledge_selection` success/error for the whole `pick_knowledge`
+    invocation, so a swallowed Step-0 summary failure followed by a successful
+    Step-1 selection was mis-recorded as `success Δ=1, error Δ=0` despite two
+    provider calls with one failure (reviewer finding). Instrumenting at the
+    call boundary makes every call's outcome and latency visible. Re-raises so
+    callers keep their existing success/failure control flow.
+    """
+    started = time.perf_counter()
+    try:
+        result = await _call_selection_llm(system, user, provider, max_tokens)
+    except Exception:
+        metrics.llm_provider_calls_total.labels(
+            provider=provider, phase=_KNOWLEDGE_PHASE, outcome="error"
+        ).inc()
+        raise
+    else:
+        metrics.llm_provider_calls_total.labels(
+            provider=provider, phase=_KNOWLEDGE_PHASE, outcome="success"
+        ).inc()
+        return result
+    finally:
+        metrics.llm_call_duration_seconds.labels(
+            provider=provider, phase=_KNOWLEDGE_PHASE
+        ).observe(time.perf_counter() - started)
+
+
 # ── Main public function ───────────────────────────────────────────────────────
 
 async def pick_knowledge(
@@ -253,7 +295,7 @@ async def pick_knowledge(
             for m in recent
         )
         try:
-            conversation_summary = await _call_selection_llm(
+            conversation_summary = await _instrumented_selection_call(
                 _get_summary_prompt(),
                 f"Conversation history:\n{history_text}",
                 provider,
@@ -261,7 +303,21 @@ async def pick_knowledge(
             )
             conversation_summary = conversation_summary.strip() or "NONE"
         except Exception as e:
-            logger.warning(f"Conversation summary failed: {e}")
+            # The provider exception text may embed the Authorization header,
+            # the prompt, or the therapy conversation the SDK was mid-call on.
+            # Never log `str(e)` here — route it through the same sanitize
+            # boundary as normalize_provider_error and log only the stable,
+            # allowlisted category / status / exception class. (Reviewer
+            # data-leak finding: swallowed summary failure logged raw text.)
+            _err = normalize_provider_error(
+                e, provider=provider, model=None, phase="knowledge_selection"
+            )
+            logger.warning(
+                "Conversation summary failed: category=%s status=%s exc=%s",
+                _err["category"],
+                _err["status_code"],
+                _err["exception_class"],
+            )
 
     # Step 1: select knowledge files
     skill_index_text = _build_skill_index_text(index)
@@ -279,7 +335,7 @@ async def pick_knowledge(
     # (non-blocking). Swallowing the exception here would make the router
     # record the failed selector call as outcome="success", retries=0 — the
     # exact bug in reviewer finding 1. So the provider call is NOT caught here.
-    raw = await _call_selection_llm(
+    raw = await _instrumented_selection_call(
         selection_system, selection_user, provider, SELECTION_MAX_TOKENS
     )
 
