@@ -11,9 +11,12 @@ Returns the concatenated body content of selected files (capped at TOKEN_CAP).
 import os
 import re
 import logging
+import time
 import frontmatter
 
 from .retry_utils import call_with_retry
+from .provider_errors import normalize_provider_error
+from . import metrics
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +184,9 @@ async def _call_gemini_selection(system: str, user: str, max_tokens: int) -> str
 
     api_key = os.environ.get("GEMINI_API_KEY")
     client = genai.Client(api_key=api_key)
+    # Pass provider so transient-retry attempts increment
+    # llm_provider_retries_total{provider="GEMINI"} (spec 2.6); otherwise the
+    # selector's retries are invisible in the metrics.
     response = await call_with_retry(
         lambda: client.aio.models.generate_content(
             model=SELECTION_MODEL_GEMINI,
@@ -190,7 +196,8 @@ async def _call_gemini_selection(system: str, user: str, max_tokens: int) -> str
                 temperature=0.0,
                 max_output_tokens=max_tokens,
             ),
-        )
+        ),
+        provider="GEMINI",
     )
     return response.text or ""
 
@@ -199,14 +206,21 @@ async def _call_anthropic_selection(system: str, user: str, max_tokens: int) -> 
     import anthropic
 
     api_key = os.environ.get("ANTHROPIC_API_KEY")
-    client = anthropic.AsyncAnthropic(api_key=api_key)
+    # Honour the same optional base-url override as the generation client
+    # (inference/src/providers/anthropic.py) so the load harness routes the
+    # knowledge-selection provider call through the mock too. Unset in dev/prod.
+    base_url = os.environ.get("ANTHROPIC_BASE_URL") or None
+    client = anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url)
+    # Pass provider so retry attempts are counted under
+    # llm_provider_retries_total{provider="ANTHROPIC"} (spec 2.6).
     response = await call_with_retry(
         lambda: client.messages.create(
             model=SELECTION_MODEL_ANTHROPIC,
             max_tokens=max_tokens,
             system=system,
             messages=[{"role": "user", "content": user}],
-        )
+        ),
+        provider="ANTHROPIC",
     )
     return response.content[0].text
 
@@ -215,6 +229,45 @@ async def _call_selection_llm(system: str, user: str, provider: str, max_tokens:
     if provider == "ANTHROPIC":
         return await _call_anthropic_selection(system, user, max_tokens)
     return await _call_gemini_selection(system, user, max_tokens)
+
+
+# Phase label used for every knowledge-selector provider call (Step 0 summary
+# and Step 1 selection) so per-call outcome/duration is attributable in metrics.
+_KNOWLEDGE_PHASE = "knowledge_selection"
+
+
+async def _instrumented_selection_call(
+    system: str, user: str, provider: str, max_tokens: int
+) -> str:
+    """Run one selector provider call, recording its own outcome + duration.
+
+    Each ACTUAL provider call the selector makes (the Step-0 conversation
+    summary and the Step-1 file selection) is a distinct network round-trip and
+    must be counted independently: previously the router recorded a single
+    aggregate `knowledge_selection` success/error for the whole `pick_knowledge`
+    invocation, so a swallowed Step-0 summary failure followed by a successful
+    Step-1 selection was mis-recorded as `success Δ=1, error Δ=0` despite two
+    provider calls with one failure (reviewer finding). Instrumenting at the
+    call boundary makes every call's outcome and latency visible. Re-raises so
+    callers keep their existing success/failure control flow.
+    """
+    started = time.perf_counter()
+    try:
+        result = await _call_selection_llm(system, user, provider, max_tokens)
+    except Exception:
+        metrics.llm_provider_calls_total.labels(
+            provider=provider, phase=_KNOWLEDGE_PHASE, outcome="error"
+        ).inc()
+        raise
+    else:
+        metrics.llm_provider_calls_total.labels(
+            provider=provider, phase=_KNOWLEDGE_PHASE, outcome="success"
+        ).inc()
+        return result
+    finally:
+        metrics.llm_call_duration_seconds.labels(
+            provider=provider, phase=_KNOWLEDGE_PHASE
+        ).observe(time.perf_counter() - started)
 
 
 # ── Main public function ───────────────────────────────────────────────────────
@@ -242,7 +295,7 @@ async def pick_knowledge(
             for m in recent
         )
         try:
-            conversation_summary = await _call_selection_llm(
+            conversation_summary = await _instrumented_selection_call(
                 _get_summary_prompt(),
                 f"Conversation history:\n{history_text}",
                 provider,
@@ -250,7 +303,21 @@ async def pick_knowledge(
             )
             conversation_summary = conversation_summary.strip() or "NONE"
         except Exception as e:
-            logger.warning(f"Conversation summary failed: {e}")
+            # The provider exception text may embed the Authorization header,
+            # the prompt, or the therapy conversation the SDK was mid-call on.
+            # Never log `str(e)` here — route it through the same sanitize
+            # boundary as normalize_provider_error and log only the stable,
+            # allowlisted category / status / exception class. (Reviewer
+            # data-leak finding: swallowed summary failure logged raw text.)
+            _err = normalize_provider_error(
+                e, provider=provider, model=None, phase="knowledge_selection"
+            )
+            logger.warning(
+                "Conversation summary failed: category=%s status=%s exc=%s",
+                _err["category"],
+                _err["status_code"],
+                _err["exception_class"],
+            )
 
     # Step 1: select knowledge files
     skill_index_text = _build_skill_index_text(index)
@@ -262,18 +329,27 @@ async def pick_knowledge(
         f"User's latest message: {message}"
     )
 
+    # The provider selection call is allowed to raise: the router wraps
+    # pick_knowledge in a try/except that records the error metric + emits a
+    # selector_warning and then continues generation without RAG context
+    # (non-blocking). Swallowing the exception here would make the router
+    # record the failed selector call as outcome="success", retries=0 — the
+    # exact bug in reviewer finding 1. So the provider call is NOT caught here.
+    raw = await _instrumented_selection_call(
+        selection_system, selection_user, provider, SELECTION_MAX_TOKENS
+    )
+
+    # Parsing the model's reply, by contrast, is a benign "no selection"
+    # outcome (the call succeeded; the model just didn't return a usable JSON
+    # array). That stays local and returns "" rather than raising.
     selected_names: list[str] = []
     try:
-        raw = await _call_selection_llm(
-            selection_system, selection_user, provider, SELECTION_MAX_TOKENS
-        )
-        # Extract JSON array from response (model may wrap it in markdown)
         match = re.search(r"\[.*?\]", raw, re.DOTALL)
         if match:
             import json
             selected_names = json.loads(match.group())
     except Exception as e:
-        logger.warning(f"Knowledge selection failed: {e}")
+        logger.warning(f"Knowledge selection parse failed (non-fatal): {e}")
         return ""
 
     if not selected_names:

@@ -32,16 +32,21 @@ from __future__ import annotations
 import re
 from typing import Any
 
-# Strict allowlist for `provider_code`. Provider SDK exception fields like
-# `error_code`, `reason`, `type`, and `body.error.type` are *supposed* to be
-# short stable identifiers ("rate_limit_error", "INVALID_ARGUMENT", "PERMISSION_DENIED"),
-# but in practice some SDKs put arbitrary free-form text — including request
-# bodies, prompts, Authorization headers, or API keys retried-on-failure — in
-# the very same fields. Spec `llm-provider-error-observability` Scenario
-# "Alerting does not leak sensitive content" forbids those payloads from
-# reaching Discord context. We therefore only forward provider_code when it
-# looks like a stable identifier: ASCII alphanumerics + dot/dash/underscore/colon,
-# 1..40 chars, no whitespace, AND not matching a known secret/token prefix.
+# Structural safety filter for `provider_code` (Option B — see
+# docs/provider-alert-context-sanitization.md). Provider SDK exception fields
+# like `error_code`, `reason`, `type`, and `body.error.type` are *supposed* to
+# be short stable identifiers ("rate_limit_error", "INVALID_ARGUMENT",
+# "PERMISSION_DENIED"), but in practice some SDKs put arbitrary free-form text —
+# including request bodies, prompts, Authorization headers, or API keys
+# retried-on-failure — in the very same fields. This filter bounds the field to
+# short identifier shapes so multi-line payloads, whitespace-bearing blobs,
+# JWTs, and known credential/token prefixes cannot reach Discord context. It is
+# a shape/length/known-prefix check, NOT a closed allowlist and NOT a semantic
+# secret detector: an unknown-prefix ≤40-char identifier-shaped token (e.g.
+# `hunter2`, `DIARY_ENTRY`) is accepted with residual risk. We forward
+# provider_code only when the trimmed candidate matches the identifier
+# allowlist: ASCII alphanumerics + dot/dash/underscore/colon, 1..40 chars, no
+# internal whitespace, AND not matching a known secret/token prefix.
 _PROVIDER_CODE_ALLOW = re.compile(r"^[A-Za-z0-9_.:\-]{1,40}$")
 _PROVIDER_CODE_MAX = 40
 # Common API-key / token prefixes. Real provider error codes never start with
@@ -73,10 +78,12 @@ _MAX_MESSAGE_CHARS = 500
 # raw `str(exc)` text into the normalized `message` field, because provider
 # SDK exceptions can embed arbitrary content — request bodies, full prompts,
 # response snippets, and (in the worst case) Authorization headers logged by
-# the SDK on retry. Spec `llm-provider-error-observability` Scenario
-# "Alerting does not leak sensitive content" forbids that. Operators get
-# diagnosis context from `category`, `status_code`, `provider_code`, and
-# `exception_class` — all narrow, structured, non-secret fields.
+# the SDK on retry. So the `message` field itself carries no free-form provider
+# text. Operators get diagnosis context from `category`, `status_code`,
+# `provider_code`, and `exception_class` — narrow, structured fields.
+# `category`/`status_code`/`exception_class` are derived internal values;
+# `provider_code` is a bounded identifier under the Option-B filter (see the
+# `_sanitize_provider_code` docstring for its accepted residual).
 _CATEGORY_MESSAGES = {
     "rate_limit": "Provider rate limit exceeded.",
     "auth": "Provider authentication failed.",
@@ -109,17 +116,26 @@ def _extract_status(exc: BaseException) -> int | None:
 
 
 def _sanitize_provider_code(raw: Any) -> str | None:
-    """Return raw only if it matches the strict identifier allowlist.
+    """Return the trimmed candidate only if it matches the strict allowlist.
 
     Provider SDKs occasionally cram free-form payloads (request bodies, full
     prompts, even Authorization headers retried on failure) into fields named
     `error_code` / `reason` / `type` / `body.error.type`. Forwarding those
     verbatim into the Discord alert context would violate spec
     `llm-provider-error-observability` Scenario "Alerting does not leak
-    sensitive content". So we only accept short ASCII identifiers; anything
-    with whitespace, punctuation outside `_.:-`, non-ASCII bytes, or longer
-    than 64 chars is dropped to `None`. Operators still get the HTTP
-    `status_code`, `category`, and `exception_class` for diagnosis.
+    sensitive content". So we only accept short ASCII identifiers: leading and
+    trailing whitespace is stripped first, then the trimmed candidate must
+    match the identifier allowlist (`_PROVIDER_CODE_ALLOW`), whose charset
+    excludes whitespace — so any INTERNAL whitespace/newline is rejected to
+    `None`. Anything with punctuation outside `_.:-`, non-ASCII bytes, longer
+    than `_PROVIDER_CODE_MAX` (40) chars, or a known-secret prefix is also
+    dropped to `None`. Operators still get the HTTP `status_code`, `category`,
+    and `exception_class` for diagnosis.
+
+    NOTE (option B, accepted residual): this is a shape/length/known-prefix
+    filter, NOT a semantic secret detector. A ≤40-char identifier-shaped token
+    with an unknown prefix can still pass through — see
+    `docs/provider-alert-context-sanitization.md`.
     """
     if not isinstance(raw, str):
         return None
@@ -138,11 +154,16 @@ def _sanitize_provider_code(raw: Any) -> str | None:
 
 
 def _extract_provider_code(exc: BaseException) -> str | None:
-    """Pull a provider-specific string code/reason if exposed AND safe.
+    """Pull a provider-specific string code/reason if exposed AND shape-safe.
 
-    All candidate values are passed through `_sanitize_provider_code` so a
-    malicious / malformed SDK exception cannot leak request bodies, auth
-    headers, or user content into downstream alert payloads.
+    All candidate values are passed through `_sanitize_provider_code`, a
+    shape/length/known-prefix filter (option B, accepted residual). It drops
+    long, multi-token, punctuation-heavy, or known-secret-prefixed payloads —
+    so malformed SDK exceptions carrying request bodies, full prompts, or
+    `Authorization: Bearer ...` blobs are rejected to `None`. It is NOT a
+    semantic secret detector: a <=40-char identifier-shaped token with an
+    unknown prefix (e.g. `hunter2`, `DIARY_ENTRY`) still passes verbatim. See
+    `docs/provider-alert-context-sanitization.md`.
     """
     for attr in ("error_code", "reason", "type"):
         val = getattr(exc, attr, None)

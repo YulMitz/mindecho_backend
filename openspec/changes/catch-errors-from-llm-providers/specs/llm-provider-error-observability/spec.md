@@ -42,6 +42,8 @@ The system SHALL send Discord alerts for LLM generation failures that prevent a 
 #### Scenario: Alerting does not leak sensitive content
 - **WHEN** Discord alert context is built for a provider failure
 - **THEN** the alert SHALL NOT include API keys, authorization headers, full prompts, full conversation history, or full user message content
+- **AND** the bounded `providerCode` field is an exception to this guarantee: it is a shape/length/known-prefix–filtered short identifier (Option B, see `docs/provider-alert-context-sanitization.md`), so an unknown-prefix identifier-shaped token (e.g. `hunter2`, `DIARY_ENTRY`) MAY pass through — an accepted residual risk, NOT a proof that `providerCode` contains no credential or user fragment
+- **AND** the `phase` and `providerStatusCode` fields on the provider-error path are copied from the external structured-error body without numeric/enum coercion — `providerStatusCode` (`?? null`) preserves every non-nullish JSON value, while `phase` (`|| 'generation'`) collapses falsy values to `generation` and preserves only truthy JSON values — an accepted residual for the same internal dev-team audience
 
 #### Scenario: Client receives stable retry message
 - **WHEN** a generation provider failure is returned to the API client as HTTP 502

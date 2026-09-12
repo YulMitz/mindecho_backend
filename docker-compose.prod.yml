@@ -36,6 +36,16 @@ services:
       # Per-worker cap on concurrent outbound LLM calls (Phase 2.2 backpressure).
       # Effective ceiling = MAX_CONCURRENT_LLM_CALLS * INFERENCE_WORKERS.
       - MAX_CONCURRENT_LLM_CALLS=20
+      # Multi-worker Prometheus aggregation (spec 2.5). With INFERENCE_WORKERS>1
+      # each uvicorn worker is a separate process with its own metric registry;
+      # prometheus_client only merges them into a single /metrics scrape when
+      # PROMETHEUS_MULTIPROC_DIR points at a shared writable dir. Without this
+      # the counters would be per-worker and under-report. The dir is a tmpfs
+      # so it starts empty on every boot (stale gauges from a crashed worker
+      # would otherwise linger). See docs/metrics.md.
+      - PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus_multiproc
+    tmpfs:
+      - /tmp/prometheus_multiproc
     expose:
       - "6001"
     healthcheck:
