@@ -52,6 +52,7 @@ docs/raw/
 .github/agents/
 .github/workflows/copilot-setup-steps.yml
 skills-lock.json
+AGENTS.md
 
 # Git worktrees created by the kanban dispatcher for agent tasks.
 # Each is a checkout of a feature branch; the branches themselves ARE tracked,
