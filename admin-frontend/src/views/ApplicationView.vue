@@ -1,16 +1,16 @@
 <template>
     <main class="auth-page">
         <form class="card form wide" @submit.prevent="submit">
-            <h1>Practitioner application</h1>
-            <label>Name<input v-model="form.applicantName" required /></label>
+            <h1>申請教師帳號</h1>
+            <label>姓名<input v-model="form.applicantName" required /></label>
             <label
-                >Email<input v-model="form.email" type="email" required
+                >電子郵件<input v-model="form.email" type="email" required
             /></label>
-            <label>Job title<input v-model="form.jobTitle" required /></label>
+            <label>職稱<input v-model="form.jobTitle" required /></label>
             <label
-                >Organization
+                >所屬機構
                 <select v-model="form.organizationId" required>
-                    <option value="" disabled>Select an organization</option>
+                    <option value="" disabled>請選擇所屬機構</option>
                     <option
                         v-for="org in organizations"
                         :key="org.id"
@@ -21,7 +21,7 @@
                 </select>
             </label>
             <label
-                >Affiliation evidence<textarea
+                >任職證明說明<textarea
                     v-model="form.affiliationEvidence"
                     rows="5"
                     required
@@ -30,9 +30,9 @@
             <p v-if="message" class="success">{{ message }}</p>
             <p v-if="error" class="error">{{ error }}</p>
             <button :disabled="busy">
-                {{ busy ? 'Submitting…' : 'Submit application' }}
+                {{ busy ? '送出中…' : '送出申請' }}
             </button>
-            <RouterLink to="/login">Back to sign in</RouterLink>
+            <RouterLink to="/login">回到登入</RouterLink>
         </form>
     </main>
 </template>
@@ -63,7 +63,8 @@ async function submit() {
     busy.value = true;
     error.value = '';
     try {
-        message.value = (await submitApplication(form)).message;
+        await submitApplication(form);
+        message.value = '申請已送出，請等候管理人員審核。';
     } catch (reason) {
         error.value = reason.message;
     } finally {

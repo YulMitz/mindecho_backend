@@ -1,4 +1,5 @@
 import express from 'express';
+import { cohortAggregate } from '../controllers/adminAggregateController.js';
 import { authenticateBackofficeCaller } from '../middleware/authenticateBackofficeCaller.js';
 import {
     listUsers,
@@ -11,6 +12,7 @@ import {
     exportSessionTranscript,
     exportSessionsBatch,
     listScales,
+    getUserDiaries,
 } from '../controllers/adminController.js';
 import {
     approve,
@@ -36,6 +38,20 @@ const DEV_ONLY = 'devOnly';
 const DEV_AND_STAFF = 'devAndStaff';
 
 export const backofficeRouteDefinitions = [
+    {
+        method: 'get',
+        path: '/cohort-aggregate',
+        access: DEV_AND_STAFF,
+        auditRequired: true,
+        handler: cohortAggregate,
+    },
+    {
+        method: 'get',
+        path: '/users/:userId/diaries',
+        access: DEV_AND_STAFF,
+        auditRequired: true,
+        handler: getUserDiaries,
+    },
     {
         method: 'get',
         path: '/users',

@@ -9,6 +9,17 @@ const query = (filters = {}) => {
 };
 
 export const getUsers = () => request('/admin/users');
+export const getCohortAggregate = (filters) => request(`/admin/cohort-aggregate${query(filters)}`);
+export const getDiaries = (userId, filters) =>
+    request(
+        `/admin/users/${encodeURIComponent(userId)}/diaries${query(filters)}`
+    );
+export const getProfile = () => request('/staff-auth/profile');
+export const updateProfile = (profile) =>
+    request('/staff-auth/profile', {
+        method: 'PATCH',
+        body: JSON.stringify(profile),
+    });
 export const getScales = () => request('/admin/scales');
 export const getDailyQuestions = (userId, filters) =>
     request(

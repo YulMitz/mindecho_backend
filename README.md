@@ -954,3 +954,7 @@ of normal JWT authentication.
   restarting the process is sufficient (no DB migration, no schema change).
 - Endpoints: `GET /api/admin/users`, `GET /api/admin/llm-stats`,
   `GET /api/admin/users/:userId/chats`.
+
+## 教師輔導工作台
+
+`admin-frontend` 提供學生名單搜尋／篩選／排序、登入分布、自評與量表趨勢、日記原文閱讀與教師資料維護。警訊通知及通報／轉介目前為明示原型。資料邊界、API、限制與驗證方式見 [教師輔導工作台](docs/practitioner-workspace.md)。

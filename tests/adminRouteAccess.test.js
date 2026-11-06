@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import { createRequest, createResponse } from 'node-mocks-http';
 
 const prisma = vi.hoisted(() => ({
+    $transaction: vi.fn(),
     auditLog: { create: vi.fn(), count: vi.fn(), findMany: vi.fn() },
     staffAccount: { findUnique: vi.fn() },
     user: {
@@ -22,6 +23,7 @@ const prisma = vi.hoisted(() => ({
         findUnique: vi.fn(),
     },
     scaleSession: { findMany: vi.fn() },
+    diaryEntry: { count: vi.fn(), findMany: vi.fn() },
 }));
 const userService = vi.hoisted(() => ({ findById: vi.fn() }));
 
@@ -81,6 +83,7 @@ const executeRequest = async (options) => {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    prisma.$transaction.mockImplementation(async (fn) => fn(prisma));
     process.env.JWT_SECRET = 'route-access-secret';
     process.env.STAFF_PSEUDONYM_SECRET = 'route-pseudonym-secret';
     process.env.ADMIN_USERNAMES = staff.email;
@@ -96,6 +99,8 @@ beforeEach(() => {
     prisma.dailyQuestion.findMany.mockResolvedValue([]);
     prisma.scale.findMany.mockResolvedValue([]);
     prisma.scaleSession.findMany.mockResolvedValue([]);
+    prisma.diaryEntry.count.mockResolvedValue(0);
+    prisma.diaryEntry.findMany.mockResolvedValue([]);
 });
 
 describe('backoffice route access classes', () => {
@@ -118,6 +123,8 @@ describe('backoffice route access classes', () => {
             )
         ).toBe(true);
         expect(declared).toEqual([
+            { method: 'get', path: '/cohort-aggregate' },
+            { method: 'get', path: '/users/:userId/diaries' },
             { method: 'get', path: '/users' },
             { method: 'get', path: '/llm-stats' },
             { method: 'get', path: '/users/:userId/chats' },
@@ -146,6 +153,14 @@ describe('backoffice route access classes', () => {
 
     test('executes every registered route as a practitioner under its declared access class', async () => {
         const requestByRoute = new Map([
+            ['get /cohort-aggregate', { method: 'GET', url: '/api/admin/cohort-aggregate' }],
+            [
+                'get /users/:userId/diaries',
+                {
+                    method: 'GET',
+                    url: `/api/admin/users/${subject.userId}/diaries`,
+                },
+            ],
             ['get /users', { method: 'GET', url: '/api/admin/users' }],
             ['get /llm-stats', { method: 'GET', url: '/api/admin/llm-stats' }],
             [

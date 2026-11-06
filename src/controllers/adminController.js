@@ -4,6 +4,7 @@ import {
     listDailyQuestions as listDailyQuestionsService,
     listScaleSessions as listScaleSessionsService,
     listScales as listScalesService,
+    listDiaries as listDiariesService,
 } from '../services/adminMetricsService.js';
 import {
     buildSessionsArchive,
@@ -405,6 +406,44 @@ export const getUserChats = async (req, res, next) => {
 };
 
 // ─── GET /api/admin/users/:userId/daily-questions ─────────────────────────────
+export const getUserDiaries = async (req, res, next) => {
+    try {
+        const from = parseIsoDate(req.query.from);
+        const to = parseIsoDate(req.query.to, { endOfDay: true });
+        if (
+            from === undefined ||
+            to === undefined ||
+            (from && to && from > to)
+        ) {
+            return res
+                .status(400)
+                .json({ message: 'Invalid ISO-8601 date range' });
+        }
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const pageSize = Math.min(
+            50,
+            Math.max(1, parseInt(req.query.pageSize, 10) || 20)
+        );
+        const result = await listDiariesService({
+            callerScope: req.callerScope,
+            auditContext: auditContextFromRequest(req),
+            userId: req.params.userId,
+            from,
+            to,
+            page,
+            pageSize,
+        });
+        if (!result) return res.status(404).json({ message: 'User not found' });
+        res.setHeader('Cache-Control', 'no-store');
+        return res.json({
+            ...result,
+            pagination: { page, pageSize, total: result.total },
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
 export const getUserDailyQuestions = async (req, res, next) => {
     try {
         const from = parseIsoDate(req.query.from);
