@@ -135,7 +135,7 @@ export async function buildMetricsWorkbook({
     }
 
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = 'Mind Echo Backoffice';
+    workbook.creator = 'PsychEcho 心響 Backoffice';
     workbook.created = new Date();
 
     const dailySheet = workbook.addWorksheet('Daily Self-Reports');
@@ -263,7 +263,7 @@ export function buildSessionTranscript(session) {
         return byTime || left.id.localeCompare(right.id);
     });
     const header = [
-        'Mind Echo Chat Session Transcript',
+        'PsychEcho 心響 Chat Session Transcript',
         `Session ID: ${session.sessionId}`,
         `Title: ${session.title || 'Untitled'}`,
         `User ID: ${session.userId}`,

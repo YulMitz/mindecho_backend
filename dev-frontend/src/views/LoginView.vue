@@ -1,7 +1,7 @@
 <template>
     <div class="login-page">
         <div class="login-card">
-            <h1>MindEcho</h1>
+            <h1>PsychEcho 心響</h1>
             <p class="subtitle">Chatbot Test Console</p>
 
             <form @submit.prevent="handleLogin">

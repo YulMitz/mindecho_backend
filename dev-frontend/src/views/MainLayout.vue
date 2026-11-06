@@ -2,7 +2,7 @@
     <div class="main-page">
         <header class="main-header">
             <div class="brand">
-                <span class="logo">MindEcho</span>
+                <span class="logo">PsychEcho 心響</span>
                 <span class="env-badge">DEV</span>
             </div>
             <div class="user-area">

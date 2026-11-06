@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Mind Echo — Interactive Prompt Tester
+ * PsychEcho 心響 — Interactive Prompt Tester
  *
  * A CLI REPL for testing system prompts against real LLM APIs.
  * Maintains in-memory conversation history. No database required.
@@ -220,7 +220,7 @@ const loop = () => {
 // ── Start ─────────────────────────────────────────────────────────────────────
 
 console.log('\n' + '='.repeat(60));
-console.log('  Mind Echo — Interactive Prompt Tester');
+console.log('  PsychEcho 心響 — Interactive Prompt Tester');
 console.log('='.repeat(60));
 console.log(`  Mode     : ${currentMode}`);
 console.log(`  Provider : ${currentProvider}`);
