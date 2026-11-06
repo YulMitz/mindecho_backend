@@ -304,6 +304,57 @@ export async function listScales({ callerScope } = {}) {
     }));
 }
 
+export async function listDiaries({
+    callerScope,
+    auditContext,
+    userId,
+    from,
+    to,
+    page,
+    pageSize,
+}) {
+    requireCallerScope(callerScope);
+    const user = await findScopedUser(userId, callerScope);
+    if (!user) {
+        await auditIfRequested(auditContext, {
+            action: AUDIT_ACTIONS.READ_DIARIES,
+            resource: 'diaries',
+            subjectIds: [userId],
+            outcome: 'REFUSED',
+        });
+        return null;
+    }
+    const where = {
+        userId: user.id,
+        ...((from || to) && {
+            entryDate: { ...(from && { gte: from }), ...(to && { lte: to }) },
+        }),
+    };
+    const [total, records] = await Promise.all([
+        prisma.diaryEntry.count({ where }),
+        prisma.diaryEntry.findMany({
+            where,
+            orderBy: [{ entryDate: 'desc' }, { id: 'desc' }],
+            skip: (page - 1) * pageSize,
+            take: pageSize,
+            select: { id: true, content: true, mood: true, entryDate: true },
+        }),
+    ]);
+    // Audit access, never diary text. Entity redaction will be a separate content transform.
+    await auditIfRequested(auditContext, {
+        action: AUDIT_ACTIONS.READ_DIARIES,
+        resource: 'diaries',
+        subjectIds: [user.userId],
+        outcome: 'SERVED',
+    });
+    return {
+        user: deidentifyUser(user, callerScope),
+        records,
+        total,
+        contentRedaction: 'none',
+    };
+}
+
 export async function listSessionsForExport({ callerScope, sessionIds }) {
     requireDeveloperScope(callerScope);
     return prisma.chatSession.findMany({

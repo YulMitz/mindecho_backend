@@ -1,3 +1,5 @@
+import { clearDrafts } from '../state/cases.js';
+import { apiError } from '../utils/apiError.js';
 const BASE_URL = import.meta.env.VITE_API_BASE || '/api';
 export const STORAGE_PREFIX = 'mindecho_admin_';
 export const ACCESS_TOKEN_KEY = `${STORAGE_PREFIX}access_token`;
@@ -12,6 +14,7 @@ const tokenExpiry = (token) => {
 };
 
 export function clearSession() {
+    clearDrafts();
     localStorage.removeItem(ACCESS_TOKEN_KEY);
     localStorage.removeItem(REFRESH_TOKEN_KEY);
 }
@@ -47,6 +50,7 @@ async function validAccessToken() {
 }
 
 export async function login(email, password) {
+    clearDrafts();
     const response = await fetch(`${BASE_URL}/staff-auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -66,7 +70,7 @@ export async function publicRequest(path, options = {}) {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok)
-        throw new Error(data.message || `Request failed: ${response.status}`);
+        throw apiError(response.status, data, response.headers.get('content-type') || '');
     return data;
 }
 
@@ -90,7 +94,7 @@ export async function request(path, options = {}, retried = false) {
     }
     const data = await response.json().catch(() => ({}));
     if (!response.ok)
-        throw new Error(data.message || `Request failed: ${response.status}`);
+        throw apiError(response.status, data, response.headers.get('content-type') || '');
     return data;
 }
 

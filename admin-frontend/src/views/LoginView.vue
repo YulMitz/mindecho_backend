@@ -1,20 +1,29 @@
 <template>
     <main class="auth-page">
         <form class="card form" @submit.prevent="submit">
-            <h1>Practitioner sign in</h1>
+            <h1>教師輔導工作台</h1>
             <p class="muted">
-                Access is available only after a developer approves your
-                application.
+                登入您的教師帳號，查看所屬機構的學生近況。新帳號需經管理人員審核。
             </p>
-            <label>Email<input v-model="email" type="email" required /></label>
             <label
-                >Password<input v-model="password" type="password" required
+                >電子郵件<input
+                    v-model="email"
+                    type="email"
+                    autocomplete="username"
+                    required
             /></label>
-            <p v-if="error" class="error">{{ error }}</p>
+            <label
+                >密碼<input
+                    v-model="password"
+                    type="password"
+                    autocomplete="current-password"
+                    required
+            /></label>
+            <p v-if="error" class="error" role="alert">{{ error }}</p>
             <button :disabled="busy">
-                {{ busy ? 'Signing in…' : 'Sign in' }}
+                {{ busy ? '登入中…' : '登入' }}
             </button>
-            <RouterLink to="/apply">Apply for practitioner access</RouterLink>
+            <RouterLink to="/apply">申請教師帳號</RouterLink>
         </form>
     </main>
 </template>

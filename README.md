@@ -1,3 +1,12 @@
+> **⚠️ 更名進行中（2026-11）**：App 正式名稱已更新為 **「PsychEcho 心響」**，文件中的產品名稱已同步更新。
+> 但以下技術識別字**刻意保留舊名 `mindecho`**，待新網域購買後再一併遷移：
+> - 網域 `mindechoserver.com` 與 TLS 憑證路徑：尚未購買新網域，改了會讓服務與憑證失效
+> - Docker 容器／映像名稱（`mindecho_backend_prod`、`mindecho_nginx_prod`、`mindecho_backend:prod` 等）、`.env`、docker-compose 檔：牽動部署、log 與監控指令
+> - 資料庫名稱（`mindecho_test` 等）、測試帳號網域 `@mindecho.test`：改名需遷移資料與測試設定
+> - 前端 localStorage key（`mindecho_token`、`mindecho_admin_*`）：改了會讓所有現有使用者被登出
+> - npm 套件名稱（`mindecho-*-frontend`）、repo 名稱 `mindecho_backend`：內部識別用，與網域遷移一起處理
+> - 歷史文件（`.plan/`、`.reports/`、openspec archive、logs）：屬歷史紀錄，不回溯修改
+
 ### 防止專案崩潰的提醒
 
 - 新增依賴前記得執行 `nvm use`
@@ -954,3 +963,7 @@ of normal JWT authentication.
   restarting the process is sufficient (no DB migration, no schema change).
 - Endpoints: `GET /api/admin/users`, `GET /api/admin/llm-stats`,
   `GET /api/admin/users/:userId/chats`.
+
+## 教師輔導工作台
+
+`admin-frontend` 提供學生名單搜尋／篩選／排序、登入分布、自評與量表趨勢、日記原文閱讀與教師資料維護。警訊通知及通報／轉介目前為明示原型。資料邊界、API、限制與驗證方式見 [教師輔導工作台](docs/practitioner-workspace.md)。

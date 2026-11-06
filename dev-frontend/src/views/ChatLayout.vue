@@ -2,7 +2,7 @@
     <div class="layout">
         <aside class="sidebar">
             <div class="sidebar-header">
-                <span class="logo">MindEcho</span>
+                <span class="logo">PsychEcho 心響</span>
                 <span class="env-badge">DEV</span>
             </div>
 
