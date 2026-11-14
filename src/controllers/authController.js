@@ -3,6 +3,16 @@ import crypto from 'crypto';
 import { UserService } from '../services/userService.js';
 import prisma from '../config/database.js';
 
+const REGISTER_REQUIRED_FIELDS = ['email', 'password', 'name', 'dateOfBirth'];
+
+const isNonEmptyString = (value) =>
+    typeof value === 'string' && value.trim() !== '';
+
+// Prisma validation errors embed the full model schema in their message,
+// so they must never be sent to clients verbatim.
+const isPrismaValidationError = (error) =>
+    error?.name === 'PrismaClientValidationError';
+
 const generateToken = (id) => {
     return jwt.sign(
         { id, accountClass: 'user', tokenType: 'access' },
@@ -24,7 +34,16 @@ export const register = async (req, res) => {
             dataAnalysisConsent,
             emergencyContacts,
             mostImportantReasons,
-        } = req.body;
+        } = req.body || {};
+
+        const missingField = REGISTER_REQUIRED_FIELDS.find(
+            (field) => !isNonEmptyString(req.body?.[field])
+        );
+        if (missingField) {
+            return res
+                .status(400)
+                .json({ message: `${missingField} is required.` });
+        }
 
         // Check if user already exists
         const existingUser = await UserService.findByEmail(email);
@@ -81,31 +100,35 @@ export const register = async (req, res) => {
             user,
         });
     } catch (error) {
-        res.status(400).json({ message: error.message });
+        console.error('register error:', error);
+        if (isPrismaValidationError(error)) {
+            return res
+                .status(400)
+                .json({ message: 'Invalid registration data.' });
+        }
+        res.status(500).json({
+            message: 'Server error, please try again later.',
+        });
     }
 };
 
 export const login = async (req, res) => {
+    const { email, password } = req.body || {};
+    if (typeof email !== 'string' || typeof password !== 'string') {
+        return res
+            .status(400)
+            .json({ message: 'Email and password are required.' });
+    }
+
     try {
-        const { email, password } = req.body;
-
-        // Find user and include password
+        // Same response for unknown user and wrong password so the endpoint
+        // cannot be used to discover which emails are registered.
         const user = await UserService.findByEmail(email);
-        if (!user) {
-            return res.status(401).json({
-                message: 'Invalid credentials, user does not exists.',
-            });
-        }
-
-        // Check password
-        const isMatch = await UserService.comparePassword(
-            password,
-            user.password
-        );
+        const isMatch =
+            user &&
+            (await UserService.comparePassword(password, user.password));
         if (!isMatch) {
-            return res
-                .status(401)
-                .json({ message: 'Invalid credentials, Wrong password!' });
+            return res.status(401).json({ message: 'Invalid credentials.' });
         }
 
         // Update last login timestamp
@@ -128,7 +151,10 @@ export const login = async (req, res) => {
             },
         });
     } catch (error) {
-        res.status(400).json({ message: error.message });
+        console.error('login error:', error);
+        res.status(500).json({
+            message: 'Server error, please try again later.',
+        });
     }
 };
 
