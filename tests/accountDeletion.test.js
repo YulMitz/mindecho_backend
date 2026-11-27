@@ -55,9 +55,13 @@ const executeRequest = (options) => {
 };
 
 const accessToken = (id, accountClass) =>
-    jwt.sign({ id, accountClass, tokenType: 'access' }, process.env.JWT_SECRET, {
-        expiresIn: '1h',
-    });
+    jwt.sign(
+        { id, accountClass, tokenType: 'access' },
+        process.env.JWT_SECRET,
+        {
+            expiresIn: '1h',
+        }
+    );
 
 const deleteRequest = (url, token, body) =>
     executeRequest({
