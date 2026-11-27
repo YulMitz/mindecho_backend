@@ -20,6 +20,11 @@ export const updateProfile = (profile) =>
         method: 'PATCH',
         body: JSON.stringify(profile),
     });
+export const deleteOwnAccount = (password) =>
+    request('/staff-auth/account', {
+        method: 'DELETE',
+        body: JSON.stringify({ password }),
+    });
 export const getScales = () => request('/admin/scales');
 export const getDailyQuestions = (userId, filters) =>
     request(

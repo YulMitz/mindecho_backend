@@ -4,6 +4,10 @@ import {
     auditContextFromRequest,
     recordAudit,
 } from '../services/auditService.js';
+import {
+    AccountDeletionError,
+    deleteStaffAccount,
+} from '../services/accountDeletionService.js';
 
 const profile = (staff) => ({
     name: staff.name,
@@ -65,5 +69,28 @@ export const updateProfile = async (req, res, next) => {
         res.json({ profile: profile(updated) });
     } catch (error) {
         next(error);
+    }
+};
+
+const STAFF_DELETE_MESSAGES = {
+    400: '請輸入密碼以確認刪除。',
+    403: '密碼不正確。',
+};
+
+export const deleteOwnAccount = async (req, res, next) => {
+    try {
+        await deleteStaffAccount({
+            staff: req.staff,
+            password: req.body?.password,
+            auditContext: auditContextFromRequest(req),
+        });
+        return res.status(204).end();
+    } catch (error) {
+        if (error instanceof AccountDeletionError) {
+            return res.status(error.status).json({
+                message: STAFF_DELETE_MESSAGES[error.status] || error.message,
+            });
+        }
+        return next(error);
     }
 };

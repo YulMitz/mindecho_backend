@@ -5,6 +5,9 @@
             <p class="muted">
                 登入您的教師帳號，查看所屬機構的學生近況。新帳號需經管理人員審核。
             </p>
+            <p v-if="route.query.deleted" class="success" role="status">
+                您的帳號已刪除。感謝您使用 PsychEcho 心響。
+            </p>
             <label
                 >電子郵件<input
                     v-model="email"
@@ -30,9 +33,10 @@
 
 <script setup>
 import { ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { login } from '../api/client.js';
 const router = useRouter();
+const route = useRoute();
 const email = ref('');
 const password = ref('');
 const error = ref('');

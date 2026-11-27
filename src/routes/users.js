@@ -6,11 +6,44 @@ import {
     joinOrganization,
     OrganizationAssignmentError,
 } from '../services/organizationAssignmentService.js';
+import {
+    AccountDeletionError,
+    deleteUserAccount,
+} from '../services/accountDeletionService.js';
 
 const router = express.Router();
 
 export const JOIN_CODE_RATE_LIMIT = 10;
 export const JOIN_CODE_RATE_WINDOW_MS = 15 * 60 * 1000;
+export const ACCOUNT_DELETE_RATE_LIMIT = 5;
+export const ACCOUNT_DELETE_RATE_WINDOW_MS = 15 * 60 * 1000;
+
+// Self-service account deletion (required for App Store review).
+router.delete(
+    '/account',
+    authenticate,
+    fixedWindowRateLimit({
+        limit: ACCOUNT_DELETE_RATE_LIMIT,
+        windowMs: ACCOUNT_DELETE_RATE_WINDOW_MS,
+        message: 'Too many attempts. Please try again later.',
+    }),
+    async (req, res, next) => {
+        try {
+            await deleteUserAccount({
+                userRecordId: req.user.id,
+                password: req.body?.password,
+            });
+            return res.status(204).end();
+        } catch (error) {
+            if (error instanceof AccountDeletionError) {
+                return res
+                    .status(error.status)
+                    .json({ message: error.message });
+            }
+            return next(error);
+        }
+    }
+);
 
 router.post(
     '/join-organization',
