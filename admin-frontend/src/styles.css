@@ -1058,3 +1058,19 @@ dd {
         scroll-behavior: auto !important;
     }
 }
+.danger-zone {
+    grid-column: 1 / -1;
+    border-color: var(--danger);
+}
+.danger-zone h2 {
+    color: var(--danger);
+}
+.checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.checkbox-row input[type='checkbox'] {
+    width: auto;
+    min-height: auto;
+}

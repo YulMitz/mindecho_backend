@@ -69,15 +69,69 @@
                     此頁更新的是您的教師帳號。學生仍以代碼顯示於工作台。
                 </div>
             </aside>
+            <section class="panel danger-zone" aria-labelledby="delete-heading">
+                <h2 id="delete-heading">刪除帳號</h2>
+                <p class="muted">
+                    刪除後將永久移除您的教師帳號、登入憑證與帳號申請資料，且無法復原。
+                    學生資料不受影響；系統存取紀錄依法規保留。
+                </p>
+                <form class="profile-form" @submit.prevent="removeAccount">
+                    <label
+                        >請輸入目前密碼以確認<input
+                            v-model="deletePassword"
+                            type="password"
+                            autocomplete="current-password"
+                            required
+                    /></label>
+                    <label class="checkbox-row"
+                        ><input v-model="deleteConfirmed" type="checkbox" />
+                        我了解刪除後無法復原</label
+                    >
+                    <p v-if="deleteError" class="notice error" role="alert">
+                        {{ deleteError }}
+                    </p>
+                    <div class="form-actions">
+                        <button
+                            class="danger"
+                            :disabled="
+                                deleting || !deletePassword || !deleteConfirmed
+                            "
+                        >
+                            {{ deleting ? '刪除中…' : '永久刪除帳號' }}
+                        </button>
+                    </div>
+                </form>
+            </section>
         </div>
     </AppLayout>
 </template>
 <script setup>
 import { computed, onMounted, ref } from 'vue';
-import { onBeforeRouteLeave } from 'vue-router';
+import { onBeforeRouteLeave, useRouter } from 'vue-router';
 import AppLayout from '../components/AppLayout.vue';
-import { hasSession } from '../api/client.js';
-import { getProfile, updateProfile } from '../api/admin.js';
+import { clearSession, hasSession } from '../api/client.js';
+import { deleteOwnAccount, getProfile, updateProfile } from '../api/admin.js';
+const router = useRouter();
+const deletePassword = ref(''),
+    deleteConfirmed = ref(false),
+    deleteError = ref(''),
+    deleting = ref(false);
+async function removeAccount() {
+    deleteError.value = '';
+    if (!window.confirm('確定要永久刪除您的教師帳號？此動作無法復原。'))
+        return;
+    deleting.value = true;
+    try {
+        await deleteOwnAccount(deletePassword.value);
+        clearSession();
+        router.replace({ path: '/login', query: { deleted: '1' } });
+    } catch (reason) {
+        deleteError.value = `刪除失敗。${reason.message}`;
+    } finally {
+        deletePassword.value = '';
+        deleting.value = false;
+    }
+}
 const profile = ref(null),
     name = ref(''),
     jobTitle = ref(''),
